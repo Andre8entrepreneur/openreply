@@ -960,11 +960,12 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     return;
   }
 
-  // Duplicate sends are enabled: every button tap re-sends the reveal
-  // instead of only firing once per person.
+  // The reveal (guide / meeting link) is the end of the sequence: once it has
+  // been delivered to this person, later button taps or read events send
+  // nothing more — a human setter takes over the conversation.
   const dedupeId = `reveal:${userId}`;
 
-  if (fallback) {
+  {
     const existingReveal = await prisma.dmLog.findUnique({
       where: {
         automationId_commentId: {
@@ -1379,6 +1380,22 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     },
     orderBy: { createdAt: "asc" },
   });
+
+  if (!automations.length) return;
+
+  // Once the automation has already messaged this person from this account
+  // (opening DM, follow prompt, link, or an earlier DM-keyword reply), any DM
+  // they send back is a conversation for a human setter. The bot stays out of
+  // it instead of re-sending the guide or the meeting link.
+  const alreadyContacted = await prisma.dmLog.findFirst({
+    where: {
+      commenterId: senderId,
+      status: "SENT",
+      instagramAccount: { instagramId: instagramAccountId },
+    },
+    select: { id: true },
+  });
+  if (alreadyContacted) return;
 
   const dedupeId = `dm:${messageId}`;
 
