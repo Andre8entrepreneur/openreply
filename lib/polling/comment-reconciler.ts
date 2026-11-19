@@ -50,7 +50,40 @@ const MAX_NEW_PER_SWEEP = Number(process.env.COMMENT_POLL_MAX_PER_SWEEP ?? 30);
 // For "any post" campaigns, how many recent posts to scan.
 const RECENT_MEDIA_LIMIT = 10;
 
-interface SweepStat {
+// Instagram accepts a private reply (the DM) up to 7 days after the comment.
+// A manual catch-up stops a few hours short of that, so a send the rate
+// limiter pushes back a little still lands inside the window.
+const MANUAL_LOOKBACK_HOURS = Number(
+  process.env.MANUAL_SWEEP_LOOKBACK_HOURS ?? 7 * 24 - 6
+);
+// A manual catch-up is one click on a post that took off, so it takes every
+// matching comment. Sends still drain at the per-account rate limit.
+const MANUAL_MAX_PER_MEDIA = Number(process.env.MANUAL_SWEEP_MAX ?? 800);
+
+const AUTOMATION_SELECT = {
+  id: true,
+  name: true,
+  postId: true,
+  matchAnyPost: true,
+  matchAnyWord: true,
+  keywords: true,
+  wholeWordMatch: true,
+  publicReplyEnabled: true,
+  workspaceId: true,
+  instagramAccount: {
+    select: {
+      id: true,
+      instagramId: true,
+      username: true,
+      accessToken: true,
+      provider: true,
+      workspaceId: true,
+      zernioAccountId: true,
+    },
+  },
+} as const;
+
+export interface SweepStat {
   campaign: string;
   keywords: string;
   matched: number;
@@ -70,28 +103,7 @@ function errMessage(error: unknown): string {
 export async function reconcileComments(): Promise<void> {
   const automations = await prisma.automation.findMany({
     where: { isActive: true, instagramAccount: { automationEnabled: true } },
-    select: {
-      id: true,
-      name: true,
-      postId: true,
-      matchAnyPost: true,
-      matchAnyWord: true,
-      keywords: true,
-      wholeWordMatch: true,
-      publicReplyEnabled: true,
-      workspaceId: true,
-      instagramAccount: {
-        select: {
-          id: true,
-          instagramId: true,
-          username: true,
-          accessToken: true,
-          provider: true,
-          workspaceId: true,
-          zernioAccountId: true,
-        },
-      },
-    },
+    select: AUTOMATION_SELECT,
   });
 
   const sinceMs = Date.now() - LOOKBACK_HOURS * 60 * 60 * 1000;
@@ -101,6 +113,7 @@ export async function reconcileComments(): Promise<void> {
     const stat = await sweepCampaign({
       automation: automation,
       sinceMs: sinceMs,
+      maxNew: MAX_NEW_PER_SWEEP,
       tokenCache: tokenCache,
     }).catch(
       (error): SweepStat => ({
@@ -116,9 +129,45 @@ export async function reconcileComments(): Promise<void> {
   }
 }
 
+/**
+ * Manual catch-up for one campaign: the "process existing comments" button.
+ *
+ * Polling is off by default (it costs Redis commands around the clock), so
+ * comments left before a campaign went live are never seen by the webhook
+ * path. This runs the same sweep once, on demand, over the whole window in
+ * which Instagram still accepts a DM. The same guards apply: comments the
+ * account already answered and comments this campaign already handled are
+ * skipped, so clicking twice never sends twice.
+ *
+ * Returns null when the campaign is not found in the workspace.
+ */
+export async function sweepCampaignNow({
+  automationId,
+  workspaceId,
+}: {
+  automationId: string;
+  workspaceId: string;
+}): Promise<SweepStat | null> {
+  const automation = await prisma.automation.findFirst({
+    where: { id: automationId, workspaceId },
+    select: AUTOMATION_SELECT,
+  });
+  if (!automation) return null;
+
+  const stat = await sweepCampaign({
+    automation,
+    sinceMs: Date.now() - MANUAL_LOOKBACK_HOURS * 60 * 60 * 1000,
+    maxNew: MANUAL_MAX_PER_MEDIA,
+    tokenCache: new Map(),
+  });
+  await recordSweep(automation.workspaceId, stat);
+  return stat;
+}
+
 async function sweepCampaign({
   automation,
   sinceMs,
+  maxNew,
   tokenCache,
 }: {
   automation: {
@@ -141,6 +190,7 @@ async function sweepCampaign({
     };
   };
   sinceMs: number;
+  maxNew: number;
   tokenCache: Map<string, InstagramContext | null>;
 }): Promise<SweepStat> {
   const account = automation.instagramAccount;
@@ -261,7 +311,7 @@ async function sweepCampaign({
     const fresh = needsAction
       .filter((c) => !handledSet.has(c.id))
       .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
-      .slice(0, MAX_NEW_PER_SWEEP);
+      .slice(0, maxNew);
 
     for (const c of fresh) {
       // No deterministic jobId here: a retained completed/failed job from an

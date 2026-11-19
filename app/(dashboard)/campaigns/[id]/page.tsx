@@ -70,6 +70,8 @@ export default function CampaignDetailPage() {
   const [tab, setTab] = useState<Tab>("insights");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("dm");
   const [busy, setBusy] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
+  const [sweepNote, setSweepNote] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/automations", { cache: "no-store" })
@@ -124,6 +126,48 @@ export default function CampaignDetailPage() {
       setCampaign({ ...campaign, isActive: !campaign.isActive });
     } finally {
       setBusy(false);
+    }
+  }
+
+  // One-shot catch-up: answer the matching comments already on the post. New
+  // comments keep coming in through the webhook; nothing polls in between.
+  async function processExistingComments() {
+    if (!campaign) return;
+    if (
+      !window.confirm(
+        t("Answer the matching comments from the last 7 days on this campaign's post? Comments you already replied to are skipped.")
+      )
+    ) {
+      return;
+    }
+    setSweeping(true);
+    setSweepNote(null);
+    try {
+      const res = await fetch(`/api/automations/sweep?id=${campaign.id}`, {
+        method: "POST",
+      });
+      const payload = await res.json();
+      if (!payload.success) {
+        setSweepNote(payload.error ?? t("Could not process comments."));
+        return;
+      }
+      const stat = payload.data as {
+        matched: number;
+        alreadyReplied: number;
+        enqueued: number;
+        errors: string[];
+      };
+      setSweepNote(
+        t("{enqueued} queued · {alreadyReplied} already answered · {matched} matched", {
+          enqueued: stat.enqueued,
+          alreadyReplied: stat.alreadyReplied,
+          matched: stat.matched,
+        }) + (stat.errors.length > 0 ? ` · ${stat.errors.join("; ")}` : "")
+      );
+    } catch {
+      setSweepNote(t("Could not process comments."));
+    } finally {
+      setSweeping(false);
     }
   }
 
@@ -312,6 +356,13 @@ export default function CampaignDetailPage() {
               {t("Edit")}
             </Link>
             <button
+              onClick={processExistingComments}
+              disabled={sweeping || !campaign.isActive || campaign.pendingNextReel}
+              className="rounded border border-border px-3 py-1.5 text-sm text-muted hover:text-foreground disabled:opacity-50"
+            >
+              {sweeping ? t("Processing…") : t("Process existing comments")}
+            </button>
+            <button
               onClick={toggleActive}
               disabled={busy}
               className={`rounded border px-3 py-1.5 text-sm disabled:opacity-50 ${
@@ -324,6 +375,12 @@ export default function CampaignDetailPage() {
             </button>
           </div>
         </div>
+
+        {sweepNote && (
+          <p className="text-sm text-muted" role="status">
+            {sweepNote}
+          </p>
+        )}
 
         {tab === "insights" && (
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">

@@ -1,0 +1,83 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/db/client";
+import { sweepCampaignNow } from "@/lib/polling/comment-reconciler";
+import {
+  canManageWorkspace,
+  getCurrentWorkspaceContext,
+} from "@/lib/workspace-access";
+
+// Reading a busy post's comments can take a while (Graph API pagination).
+export const maxDuration = 60;
+
+/**
+ * One-shot catch-up for a campaign: answer the matching comments already on
+ * its post(s), within Instagram's 7-day DM window. New comments keep arriving
+ * through the webhook as usual; nothing here runs on a timer.
+ */
+export async function POST(request: NextRequest) {
+  const context = await getCurrentWorkspaceContext();
+  if (!context) {
+    return NextResponse.json(
+      { success: false, error: "Unauthorized" },
+      { status: 401 }
+    );
+  }
+
+  if (!canManageWorkspace(context.role)) {
+    return NextResponse.json(
+      { success: false, error: "Only owners and admins can run campaigns" },
+      { status: 403 }
+    );
+  }
+
+  const automationId = request.nextUrl.searchParams.get("id");
+  if (!automationId) {
+    return NextResponse.json(
+      { success: false, error: "Missing campaign ID" },
+      { status: 400 }
+    );
+  }
+
+  const campaign = await prisma.automation.findFirst({
+    where: { id: automationId, workspaceId: context.workspaceId },
+    select: {
+      isActive: true,
+      postId: true,
+      matchAnyPost: true,
+      instagramAccount: { select: { automationEnabled: true } },
+    },
+  });
+  if (!campaign) {
+    return NextResponse.json(
+      { success: false, error: "Campaign not found" },
+      { status: 404 }
+    );
+  }
+  // The worker drops comments for paused campaigns, so queueing them would do
+  // nothing but cost Redis commands.
+  if (!campaign.isActive || !campaign.instagramAccount.automationEnabled) {
+    return NextResponse.json(
+      { success: false, error: "Turn the campaign on before processing comments" },
+      { status: 409 }
+    );
+  }
+  if (!campaign.postId && !campaign.matchAnyPost) {
+    return NextResponse.json(
+      { success: false, error: "This campaign has no post yet" },
+      { status: 409 }
+    );
+  }
+
+  const stat = await sweepCampaignNow({
+    automationId,
+    workspaceId: context.workspaceId,
+  });
+  if (!stat) {
+    return NextResponse.json(
+      { success: false, error: "Campaign not found" },
+      { status: 404 }
+    );
+  }
+
+  return NextResponse.json({ success: true, data: stat });
+}

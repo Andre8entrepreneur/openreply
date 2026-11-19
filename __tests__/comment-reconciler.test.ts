@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { mockPrisma, queueAdd, readComments } = vi.hoisted(() => ({
   mockPrisma: {
     $queryRaw: vi.fn(),
-    automation: { findMany: vi.fn() },
+    automation: { findMany: vi.fn(), findFirst: vi.fn() },
     dmLog: { findMany: vi.fn() },
     operationalEvent: { create: vi.fn() },
   },
@@ -34,6 +34,7 @@ vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
 import {
   adMediaFor,
   reconcileComments,
+  sweepCampaignNow,
 } from "../lib/polling/comment-reconciler";
 
 const POST = "18023946917554990";
@@ -135,4 +136,79 @@ describe("comment polling does not recreate unsafe sends", () => {
         expect(data.commentId).toBe("new");
     },
   );
+});
+
+describe("manual catch-up (sweepCampaignNow)", () => {
+  const campaign = {
+    id: "campaign",
+    name: "Campaign",
+    workspaceId: "workspace",
+    postId: POST,
+    matchAnyPost: false,
+    matchAnyWord: false,
+    keywords: ["Aide"],
+    wholeWordMatch: true,
+    publicReplyEnabled: true,
+    instagramAccount: {
+      id: "connection",
+      instagramId: "owner",
+      provider: "META",
+      accessToken: "test",
+    },
+  };
+
+  beforeEach(() => {
+    queueAdd.mockReset();
+    readComments.mockReset();
+    mockPrisma.automation.findFirst.mockReset();
+    mockPrisma.dmLog.findMany.mockResolvedValue([]);
+    mockPrisma.operationalEvent.create.mockResolvedValue({});
+    mockPrisma.$queryRaw.mockResolvedValue([]);
+  });
+
+  it("returns null for a campaign outside the workspace", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    await expect(
+      sweepCampaignNow({ automationId: "campaign", workspaceId: "other" })
+    ).resolves.toBeNull();
+    expect(readComments).not.toHaveBeenCalled();
+  });
+
+  it("looks back close to Instagram's 7-day DM window, not the 72h poll window", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(campaign);
+    readComments.mockResolvedValue([]);
+    const before = Date.now();
+    await sweepCampaignNow({ automationId: "campaign", workspaceId: "workspace" });
+    const sinceMs = readComments.mock.calls[0][0].sinceMs as number;
+    const hours = (before - sinceMs) / 3_600_000;
+    expect(hours).toBeGreaterThan(72);
+    expect(hours).toBeLessThanOrEqual(7 * 24);
+  });
+
+  it("queues every unanswered match, past the 30-per-sweep poll cap", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue(campaign);
+    const comments = Array.from({ length: 45 }, (_, i) => ({
+      id: `c${i}`,
+      text: "Aide",
+      from: { id: `reader${i}` },
+      timestamp: new Date(Date.now() - i * 60_000).toISOString(),
+    }));
+    comments.push({
+      id: "answered",
+      text: "Aide",
+      from: { id: "someone" },
+      timestamp: new Date().toISOString(),
+      // @ts-expect-error replies only on this fixture
+      replies: { data: [{ from: { id: "owner" } }] },
+    });
+    readComments.mockResolvedValue(comments);
+
+    const stat = await sweepCampaignNow({
+      automationId: "campaign",
+      workspaceId: "workspace",
+    });
+
+    expect(stat).toMatchObject({ matched: 46, alreadyReplied: 1, enqueued: 45 });
+    expect(queueAdd).toHaveBeenCalledTimes(45);
+  });
 });
