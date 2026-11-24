@@ -5,7 +5,8 @@
 /**
  * Post Picker
  *
- * Grid of Instagram post thumbnails, selectable.
+ * Grid of Instagram post thumbnails, selectable. With `selectedPostIds` it
+ * becomes a multi-select: each click toggles a post in or out.
  * Fetches from /api/instagram/posts.
  */
 
@@ -26,7 +27,9 @@ interface InstagramPost {
 }
 
 interface PostPickerProps {
-  selectedPostId: string | null;
+  selectedPostId?: string | null;
+  /** Multi-select mode: every selected post. Clicking a tile toggles it. */
+  selectedPostIds?: string[];
   instagramAccountId?: string | null;
   /** postId -> name of the campaign already using it. Flagged in the grid. */
   usedPostIds?: Record<string, string>;
@@ -40,6 +43,7 @@ interface PostPickerProps {
 
 export default function PostPicker({
   selectedPostId,
+  selectedPostIds,
   instagramAccountId,
   usedPostIds,
   onSelect,
@@ -173,7 +177,12 @@ export default function PostPicker({
               the square thumbnails flatten into strips. */}
           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 auto-rows-min content-start overflow-y-auto p-1">
             {visible.map((post) => {
-              const isSelected = selectedPostId === post.id;
+              const selectedIndex = selectedPostIds
+                ? selectedPostIds.indexOf(post.id)
+                : -1;
+              const isSelected = selectedPostIds
+                ? selectedIndex !== -1
+                : selectedPostId === post.id;
               const usedByName = usedPostIds?.[post.id];
               const isUsed = Boolean(usedByName) && !isSelected;
               const thumb = post.thumbnail_url ?? post.media_url;
@@ -232,6 +241,11 @@ export default function PostPicker({
             {isSelected && (
               <span className="absolute bottom-0 inset-x-0 bg-accent text-white text-xs py-1">
                 {t("Selected")}
+              </span>
+            )}
+            {selectedPostIds && isSelected && (
+              <span className="absolute top-1 right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1 text-[11px] font-semibold text-white">
+                {selectedIndex + 1}
               </span>
             )}
           </button>

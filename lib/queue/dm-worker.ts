@@ -300,9 +300,14 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       // A comment left on an ad carries the ad's own media id, while the
       // campaign is bound to the post the ad was created from, so both ids
       // have to be considered or the comment is dropped without a trace.
+      // A campaign can cover several posts, so match against its whole list
+      // (postId is kept for rows saved before the list existed).
       OR: [
         { postId: mediaId },
-        ...(originalMediaId ? [{ postId: originalMediaId }] : []),
+        { postIds: { has: mediaId } },
+        ...(originalMediaId
+          ? [{ postId: originalMediaId }, { postIds: { has: originalMediaId } }]
+          : []),
         { matchAnyPost: true },
       ],
       isActive: true,

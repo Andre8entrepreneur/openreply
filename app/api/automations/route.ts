@@ -15,6 +15,7 @@ import {
   syncCampaignLinks,
 } from "@/lib/campaigns/links";
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
+import { MAX_CAMPAIGN_POSTS, normalizePostIds } from "@/lib/campaigns/posts";
 import {
   canManageWorkspace,
   getCurrentWorkspaceContext,
@@ -31,6 +32,13 @@ const createAutomationSchema = z
     instagramAccountId: z.string().min(1).optional().nullable(),
     postId: z.string().min(1).optional().nullable(),
     postUrl: z.string().url().optional().nullable(),
+    // Every post/reel the campaign is attached to. postId stays accepted for
+    // older clients and is treated as a one-item list.
+    postIds: z
+      .array(z.string().min(1))
+      .max(MAX_CAMPAIGN_POSTS)
+      .optional()
+      .default([]),
     pendingNextReel: z.boolean().optional().default(false),
     matchAnyPost: z.boolean().optional().default(false),
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
@@ -72,7 +80,11 @@ const createAutomationSchema = z
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
-    (d) => d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
+    (d) =>
+      d.matchAnyPost ||
+      d.pendingNextReel ||
+      Boolean(d.postId) ||
+      d.postIds.length > 0,
     { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
   )
   // And it must match either specific words or any word.
@@ -94,6 +106,7 @@ const updateAutomationSchema = z.object({
   goal: z.string().min(1).max(120).optional().nullable(),
   postId: z.string().min(1).optional().nullable(),
   postUrl: z.string().url().optional().nullable(),
+  postIds: z.array(z.string().min(1)).max(MAX_CAMPAIGN_POSTS).optional(),
   pendingNextReel: z.boolean().optional(),
   matchAnyPost: z.boolean().optional(),
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
@@ -361,6 +374,9 @@ export async function POST(request: NextRequest) {
     parsed.data;
   // A post is only stored for the "specific post" trigger.
   const isSpecificPost = !pendingNextReel && !matchAnyPost;
+  const postIds = isSpecificPost
+    ? normalizePostIds(parsed.data.postIds, parsed.data.postId)
+    : [];
   const publicReplyList = (
     parsed.data.publicReplyMessages.length > 0
       ? parsed.data.publicReplyMessages
@@ -376,8 +392,14 @@ export async function POST(request: NextRequest) {
       name: parsed.data.name,
       goal: parsed.data.goal,
       // A next-reel campaign has no post yet; the cron binds it once a reel is posted.
-      postId: isSpecificPost ? parsed.data.postId : null,
-      postUrl: isSpecificPost ? parsed.data.postUrl : null,
+      postId: postIds[0] ?? null,
+      postIds,
+      // postUrl belongs to the primary post, so drop it if it was sent for
+      // a post that is no longer first in the list.
+      postUrl:
+        isSpecificPost && postIds[0] === (parsed.data.postId ?? postIds[0])
+          ? parsed.data.postUrl
+          : null,
       pendingNextReel,
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
@@ -510,6 +532,30 @@ export async function PATCH(request: NextRequest) {
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
+    automationData.postIds = [];
+  } else if (
+    automationData.postIds !== undefined ||
+    automationData.postId !== undefined
+  ) {
+    // Keep the list and the primary post in step, whichever one was sent.
+    const list =
+      automationData.postIds !== undefined
+        ? normalizePostIds(automationData.postIds, null)
+        : normalizePostIds(null, automationData.postId);
+    const staysSpecific =
+      !(automationData.matchAnyPost ?? existing.matchAnyPost) &&
+      !(automationData.pendingNextReel ?? existing.pendingNextReel);
+    if (list.length === 0 && staysSpecific) {
+      return NextResponse.json(
+        { success: false, error: "Pick at least one post or reel" },
+        { status: 400 }
+      );
+    }
+    if (list[0] !== (automationData.postId ?? existing.postId)) {
+      automationData.postUrl = null;
+    }
+    automationData.postIds = list;
+    automationData.postId = list[0] ?? null;
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {
@@ -533,8 +579,8 @@ export async function PATCH(request: NextRequest) {
       data: {
         ...automationData,
         // A new post restarts the auto-expiry clock for this campaign.
-        ...(automationData.postId !== undefined &&
-        automationData.postId !== existing.postId
+        ...(automationData.postIds !== undefined &&
+        automationData.postIds.some((id) => !existing.postIds.includes(id))
           ? { autoExpiredAt: null }
           : {}),
       },

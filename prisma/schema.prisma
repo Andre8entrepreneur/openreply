@@ -192,6 +192,10 @@ model Automation {
   goal           String?
   postId         String?
   postUrl        String?
+  /// Every post/reel this campaign is attached to, primary first. `postId`
+  /// always mirrors postIds[0] so code that shows one thumbnail or link keeps
+  /// working; matching uses the whole list.
+  postIds        String[] @default([])
   pendingNextReel Boolean @default(false)
   matchAnyPost   Boolean @default(false)
   keywords       String[]

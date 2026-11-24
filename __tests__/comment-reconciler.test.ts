@@ -211,4 +211,37 @@ describe("manual catch-up (sweepCampaignNow)", () => {
     expect(stat).toMatchObject({ matched: 46, alreadyReplied: 1, enqueued: 45 });
     expect(queueAdd).toHaveBeenCalledTimes(45);
   });
+
+  it("sweeps every reel of a multi-reel campaign, mapping ad copies back", async () => {
+    const REEL2 = "18000000000000002";
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...campaign,
+      postIds: [POST, REEL2],
+    });
+    // Only the second reel was boosted.
+    mockPrisma.$queryRaw.mockImplementation(async (strings, ...values) =>
+      values.includes(REEL2) ? [{ mediaId: AD }] : []
+    );
+    readComments.mockImplementation(async ({ mediaId }) => [
+      {
+        id: `c-${mediaId}`,
+        text: "Aide",
+        from: { id: `reader-${mediaId}` },
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
+    const stat = await sweepCampaignNow({
+      automationId: "campaign",
+      workspaceId: "workspace",
+    });
+
+    const swept = readComments.mock.calls.map((c) => c[0].mediaId);
+    expect(swept).toEqual([POST, REEL2, AD]);
+    expect(stat).toMatchObject({ enqueued: 3 });
+    const jobs = queueAdd.mock.calls.map((c) => c[1]);
+    expect(jobs.find((j) => j.mediaId === POST).originalMediaId).toBeUndefined();
+    expect(jobs.find((j) => j.mediaId === REEL2).originalMediaId).toBeUndefined();
+    expect(jobs.find((j) => j.mediaId === AD).originalMediaId).toBe(REEL2);
+  });
 });

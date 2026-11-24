@@ -235,7 +235,6 @@
   "Paused campaign": "活動已暫停",
   "Pending": "待處理",
   "Pending invites": "待接受的邀請",
-  "Pick a post or reel to trigger the campaign.": "請選擇觸發此活動的貼文或 Reels。",
   "Plan limit": "用量限制",
   "Play reel preview": "播放 Reels 預覽",
   "Post": "貼文",
@@ -388,7 +387,6 @@
   "a DM with a link": "含有連結的私訊",
   "a follow requirement first": "先要求追蹤帳號",
   "a follow-up thank-you message": "後續感謝訊息",
-  "a specific post or reel": "指定貼文或 Reels",
   "a specific word or words": "指定關鍵字",
   "also reply when someone DMs": "收到私訊時也回覆",
   "an opening DM": "開場私訊",
@@ -452,5 +450,11 @@
   "{name} Campaign Report": "{name} 活動報表",
   "{type} post": "{type} 貼文",
   "”": "」",
-  "← Campaigns": "← 返回活動列表"
+  "← Campaigns": "← 返回活動列表",
+  "specific posts or reels": "指定貼文或 Reels",
+  "Click reels to add them. Pick as many as you want.": "點選 Reels 加入，數量不限。",
+  "{count} selected": "已選 {count} 則",
+  "Clear": "清除",
+  "Pick at least one post or reel to trigger the campaign.": "請至少選擇一則觸發此活動的貼文或 Reels。",
+  "+{count} more": "+{count}"
 }

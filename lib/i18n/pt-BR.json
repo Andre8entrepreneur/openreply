@@ -235,7 +235,6 @@
   "Paused campaign": "Campanha pausada",
   "Pending": "Pendente",
   "Pending invites": "Convites pendentes",
-  "Pick a post or reel to trigger the campaign.": "Escolha uma publicação ou reel para acionar a campanha.",
   "Plan limit": "Limite do plano",
   "Play reel preview": "Reproduzir prévia do reel",
   "Post": "Publicação",
@@ -388,7 +387,6 @@
   "a DM with a link": "uma DM com um link",
   "a follow requirement first": "primeiro, a exigência de seguir",
   "a follow-up thank-you message": "uma mensagem de agradecimento em seguida",
-  "a specific post or reel": "uma publicação ou reel específico",
   "a specific word or words": "uma ou mais palavras específicas",
   "also reply when someone DMs": "também responder quando alguém enviar uma DM",
   "an opening DM": "uma DM de abertura",
@@ -452,5 +450,11 @@
   "{name} Campaign Report": "Relatório da campanha {name}",
   "{type} post": "Publicação {type}",
   "”": "”",
-  "← Campaigns": "← Campanhas"
+  "← Campaigns": "← Campanhas",
+  "specific posts or reels": "publicações ou reels específicos",
+  "Click reels to add them. Pick as many as you want.": "Clique nos reels para adicioná-los. Escolha quantos quiser.",
+  "{count} selected": "{count} selecionados",
+  "Clear": "Limpar",
+  "Pick at least one post or reel to trigger the campaign.": "Escolha pelo menos uma publicação ou reel para acionar a campanha.",
+  "+{count} more": "+{count}"
 }

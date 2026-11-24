@@ -25,6 +25,7 @@
  * filter on the account to widen results.
  */
 
+import { campaignPostIds } from "@/lib/campaigns/posts";
 import { MAX_COMMENT_SEND_ATTEMPTS } from "@/lib/queue/comment-delivery";
 import { hasLegacyUnconfirmedDelivery } from "@/lib/instagram/delivery-errors";
 import { prisma } from "@/lib/db/client";
@@ -64,6 +65,7 @@ const AUTOMATION_SELECT = {
   id: true,
   name: true,
   postId: true,
+  postIds: true,
   matchAnyPost: true,
   matchAnyWord: true,
   keywords: true,
@@ -174,6 +176,7 @@ async function sweepCampaign({
     id: string;
     name: string;
     postId: string | null;
+    postIds: string[];
     matchAnyPost: boolean;
     matchAnyWord: boolean;
     keywords: string[];
@@ -220,12 +223,21 @@ async function sweepCampaign({
     return stat;
   }
 
-  // Which media this campaign covers: its own post, or the recent feed if it
-  // matches any post.
+  // Which media this campaign covers: its own posts (and their ad copies), or
+  // the recent feed if it matches any post. Each ad copy remembers the post it
+  // came from so the worker can match it back to this campaign.
   const mediaIds: string[] = [];
-  if (automation.postId) {
-    mediaIds.push(automation.postId);
-    mediaIds.push(...(await adMediaFor(automation.postId)));
+  const originalOf = new Map<string, string>();
+  const ownPosts = campaignPostIds(automation);
+  if (ownPosts.length > 0) {
+    for (const postId of ownPosts) {
+      mediaIds.push(postId);
+      for (const adId of await adMediaFor(postId)) {
+        if (originalOf.has(adId) || ownPosts.includes(adId)) continue;
+        originalOf.set(adId, postId);
+        mediaIds.push(adId);
+      }
+    }
   } else if (automation.matchAnyPost) {
     try {
       const media = await getUserMedia({
@@ -331,10 +343,7 @@ async function sweepCampaign({
         // the ad was made from: without this the worker matches nothing and
         // drops the comment, so the sweep would enqueue it again every five
         // minutes and never deliver it.
-        originalMediaId:
-          automation.postId && mediaId !== automation.postId
-            ? automation.postId
-            : undefined,
+        originalMediaId: originalOf.get(mediaId),
         source: "POLLING",
       });
       stat.enqueued += 1;

@@ -43,6 +43,7 @@ export async function POST(request: NextRequest) {
     select: {
       isActive: true,
       postId: true,
+      postIds: true,
       matchAnyPost: true,
       instagramAccount: { select: { automationEnabled: true } },
     },
@@ -61,7 +62,7 @@ export async function POST(request: NextRequest) {
       { status: 409 }
     );
   }
-  if (!campaign.postId && !campaign.matchAnyPost) {
+  if (!campaign.postId && campaign.postIds.length === 0 && !campaign.matchAnyPost) {
     return NextResponse.json(
       { success: false, error: "This campaign has no post yet" },
       { status: 409 }

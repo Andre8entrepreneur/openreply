@@ -32,6 +32,7 @@ interface LoadedCampaign {
   id: string;
   name: string;
   postId: string | null;
+  postIds?: string[];
   postUrl: string | null;
   pendingNextReel: boolean;
   matchAnyPost: boolean;
@@ -147,8 +148,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [isActive, setIsActive] = useState(true);
 
   const [triggerScope, setTriggerScope] = useState<TriggerScope>("specific");
-  const [postId, setPostId] = useState<string | null>(null);
-  const [postUrl, setPostUrl] = useState<string | null>(null);
+  // Every reel/post this campaign is attached to, in the order picked. The
+  // first one is the campaign's primary post (thumbnail, report link).
+  const [postIds, setPostIds] = useState<string[]>([]);
+  // postId -> permalink, for the posts picked in this session.
+  const [postUrls, setPostUrls] = useState<Record<string, string>>({});
+  const postId = postIds[0] ?? null;
   const [postThumb, setPostThumb] = useState<string | null>(null);
   const [postCaption, setPostCaption] = useState("");
 
@@ -256,8 +261,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setTriggerScope(
           c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
         );
-        setPostId(c.postId);
-        setPostUrl(c.postUrl);
+        const loadedIds = c.postIds?.length
+          ? c.postIds
+          : c.postId
+            ? [c.postId]
+            : [];
+        setPostIds(loadedIds);
+        setPostUrls(c.postId && c.postUrl ? { [c.postId]: c.postUrl } : {});
         setMatchMode(c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
         setDmTriggerEnabled(c.dmTriggerEnabled ?? false);
@@ -307,10 +317,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         if (cancelled || !payload.success) return;
         const map: Record<string, string> = {};
         for (const a of payload.data as LoadedCampaign[]) {
-          if (!a.postId) continue;
           if (a.instagramAccountId !== selectedAccountId) continue;
           if (mode === "edit" && a.id === campaignId) continue;
-          map[a.postId] = a.name;
+          const ids = a.postIds?.length ? a.postIds : a.postId ? [a.postId] : [];
+          for (const id of ids) map[id] = a.name;
         }
         setUsedPosts(map);
       })
@@ -325,8 +335,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   function prefillFromRow(row: ImportRow) {
     setName(row.name ?? "");
     setTriggerScope("specific");
-    setPostId(null);
-    setPostUrl(null);
+    setPostIds([]);
+    setPostUrls({});
     setPostThumb(null);
     setPostCaption("");
     setMatchMode("specific");
@@ -375,8 +385,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     thumb?: string,
     caption?: string
   ) {
-    setPostId(id);
-    setPostUrl(url ?? null);
+    // Toggle: a click adds the reel, a second click removes it.
+    const removing = postIds.includes(id);
+    setPostIds((cur) =>
+      cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+    );
+    if (removing) return;
+    if (url) setPostUrls((cur) => ({ ...cur, [id]: url }));
     setPostThumb(thumb ?? null);
     setPostCaption(caption ?? "");
   }
@@ -390,7 +405,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
     if (!selectedAccountId) return setError(t("Connect an Instagram account first."));
     if (triggerScope === "specific" && !postId)
-      return setError(t("Pick a post or reel to trigger the campaign."));
+      return setError(t("Pick at least one post or reel to trigger the campaign."));
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
@@ -403,7 +418,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       name: name.trim() || `Campaign for @${username}`,
       instagramAccountId: selectedAccountId,
       postId: triggerScope === "specific" ? postId : null,
-      postUrl: triggerScope === "specific" ? postUrl : null,
+      postIds: triggerScope === "specific" ? postIds : [],
+      postUrl:
+        triggerScope === "specific" && postId ? postUrls[postId] ?? null : null,
       matchAnyPost: triggerScope === "any",
       pendingNextReel: triggerScope === "next",
       matchAnyWord: matchMode === "any",
@@ -451,9 +468,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         // the picker flags it on the next imported row — the fetch that builds
         // this map doesn't re-run while the builder stays mounted through the
         // import queue.
-        if (triggerScope === "specific" && postId) {
-          const assignedPostId = postId;
-          setUsedPosts((prev) => ({ ...prev, [assignedPostId]: payload.name }));
+        if (triggerScope === "specific" && postIds.length > 0) {
+          const assigned = postIds;
+          setUsedPosts((prev) => {
+            const next = { ...prev };
+            for (const id of assigned) next[id] = payload.name;
+            return next;
+          });
         }
         // Importing: advance to the next queued row instead of leaving.
         if (importQueue && importQueue.length > 1) {
@@ -657,8 +678,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 value={selectedAccountId}
                 onChange={(id) => {
                   setSelectedAccountId(id);
-                  setPostId(null);
-                  setPostUrl(null);
+                  setPostIds([]);
+                  setPostUrls({});
                   setPostThumb(null);
                 }}
                 includeAll={false}
@@ -673,12 +694,28 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             checked={triggerScope === "specific"}
             onSelect={() => setTriggerScope("specific")}
           >
-            {t("a specific post or reel")}
+            {t("specific posts or reels")}
           </Radio>
           {triggerScope === "specific" && (
-            <div className="rounded-lg border border-border p-2">
+            <div className="space-y-2 rounded-lg border border-border p-2">
+              <div className="flex items-center justify-between gap-2 px-1 text-xs text-muted">
+                <span>
+                  {postIds.length === 0
+                    ? t("Click reels to add them. Pick as many as you want.")
+                    : t("{count} selected", { count: postIds.length })}
+                </span>
+                {postIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPostIds([])}
+                    className="text-muted underline hover:text-foreground"
+                  >
+                    {t("Clear")}
+                  </button>
+                )}
+              </div>
               <PostPicker
-                selectedPostId={postId}
+                selectedPostIds={postIds}
                 instagramAccountId={selectedAccountId}
                 usedPostIds={usedPosts}
                 onSelect={handlePostSelect}

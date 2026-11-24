@@ -1,3 +1,4 @@
+import { campaignPostIds } from "@/lib/campaigns/posts";
 import { prisma } from "@/lib/db/client";
 import { getMediaTimestamp } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
@@ -48,12 +49,13 @@ export async function expireOldCampaigns(
       autoExpiredAt: null,
       matchAnyPost: false,
       pendingNextReel: false,
-      postId: { not: null },
+      OR: [{ postId: { not: null } }, { postIds: { isEmpty: false } }],
     },
     select: {
       id: true,
       name: true,
       postId: true,
+      postIds: true,
       instagramAccount: { select: { provider: true, accessToken: true } },
     },
   });
@@ -65,30 +67,46 @@ export async function expireOldCampaigns(
 
   for (const campaign of campaigns) {
     const account = campaign.instagramAccount;
+    const postIds = campaignPostIds(campaign);
     // Only Meta-connected accounts can be looked up directly by media id.
-    if (!campaign.postId || account.provider !== "META" || !account.accessToken)
+    if (postIds.length === 0 || account.provider !== "META" || !account.accessToken)
       continue;
 
-    let timestamp = publishedAt.get(campaign.postId);
-    if (timestamp === undefined) {
-      try {
-        timestamp = await getMediaTimestamp(
-          decryptToken(account.accessToken),
-          campaign.postId
-        );
-      } catch (error) {
-        // Leave the campaign alone when Instagram can't tell us the post age.
-        timestamp = null;
-        failed += 1;
-        console.error(
-          "[expire-old-campaigns] post lookup failed",
-          campaign.id,
-          error instanceof Error ? error.message : error
-        );
+    // A campaign on several reels stays on while any one of them is still
+    // inside the window, and is left alone if any age can't be read.
+    let newest: string | null = null;
+    let keep = false;
+    for (const postId of postIds) {
+      let timestamp = publishedAt.get(postId);
+      if (timestamp === undefined) {
+        try {
+          timestamp = await getMediaTimestamp(
+            decryptToken(account.accessToken),
+            postId
+          );
+        } catch (error) {
+          // Leave the campaign alone when Instagram can't tell us the post age.
+          timestamp = null;
+          failed += 1;
+          console.error(
+            "[expire-old-campaigns] post lookup failed",
+            campaign.id,
+            error instanceof Error ? error.message : error
+          );
+        }
+        publishedAt.set(postId, timestamp);
       }
-      publishedAt.set(campaign.postId, timestamp);
+      if (!timestamp) {
+        keep = true;
+        break;
+      }
+      if (!isPostExpired(timestamp, now)) {
+        keep = true; // still fresh
+        break;
+      }
+      if (!newest || Date.parse(timestamp) > Date.parse(newest)) newest = timestamp;
     }
-    if (!timestamp || !isPostExpired(timestamp, now)) continue;
+    if (keep || !newest) continue;
 
     await prisma.automation.update({
       where: { id: campaign.id },
@@ -96,7 +114,7 @@ export async function expireOldCampaigns(
     });
     expired += 1;
     console.log(
-      `[expire-old-campaigns] switched off "${campaign.name}" (post from ${timestamp})`
+      `[expire-old-campaigns] switched off "${campaign.name}" (newest post from ${newest})`
     );
   }
 

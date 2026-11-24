@@ -35,7 +35,7 @@ describe("expireOldCampaigns", () => {
     getMediaTimestamp.mockReset();
   });
 
-  it("only queries active, never-expired, single-post campaigns", async () => {
+  it("only queries active, never-expired, specific-post campaigns", async () => {
     findMany.mockResolvedValue([]);
     await expireOldCampaigns(NOW);
     expect(findMany.mock.calls[0][0].where).toEqual({
@@ -43,8 +43,43 @@ describe("expireOldCampaigns", () => {
       autoExpiredAt: null,
       matchAnyPost: false,
       pendingNextReel: false,
-      postId: { not: null },
+      OR: [{ postId: { not: null } }, { postIds: { isEmpty: false } }],
     });
+  });
+
+  it("keeps a multi-reel campaign on while any reel is still recent", async () => {
+    findMany.mockResolvedValue([
+      {
+        id: "mixed",
+        name: "Mixed",
+        postId: "old1",
+        postIds: ["old1", "fresh"],
+        instagramAccount: metaAccount,
+      },
+      {
+        id: "allold",
+        name: "All old",
+        postId: "old1",
+        postIds: ["old1", "old2"],
+        instagramAccount: metaAccount,
+      },
+    ]);
+    getMediaTimestamp.mockImplementation(async (_t: string, id: string) =>
+      id === "fresh" ? "2026-11-01T00:00:00Z" : "2026-09-01T00:00:00Z"
+    );
+
+    const result = await expireOldCampaigns(NOW);
+
+    expect(result).toEqual({ checked: 2, expired: 1, failed: 0 });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      where: { id: "allold" },
+      data: { isActive: false, autoExpiredAt: NOW },
+    });
+    // old1 is shared by both campaigns and looked up once.
+    expect(
+      getMediaTimestamp.mock.calls.filter((c) => c[1] === "old1")
+    ).toHaveLength(1);
   });
 
   it("switches off campaigns on old posts and keeps recent ones", async () => {
