@@ -968,7 +968,15 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   // The reveal (guide / meeting link) is the end of the sequence: once it has
   // been delivered to this person, later button taps or read events send
   // nothing more — a human setter takes over the conversation.
+  //
+  // A new comment starts a new sequence, though. Someone who already went
+  // through it and comments again (on another reel of the campaign, or the same
+  // one later) gets the opening DM again, and its button must work: otherwise
+  // they tap "see the info" and nothing comes back. So the reveal is only
+  // blocked when no opening DM was sent to them after it.
   const dedupeId = `reveal:${userId}`;
+  // Distinguishes sequences for the follow-up job id below.
+  let sequenceKey = "first";
 
   {
     const existingReveal = await prisma.dmLog.findUnique({
@@ -982,8 +990,24 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     if (
       existingReveal?.status === "SENT" ||
       existingReveal?.dmDeliveryUnconfirmed
-    )
-      return;
+    ) {
+      const revealedAt = existingReveal.dmSentAt ?? existingReveal.updatedAt;
+      const newerOpening = revealedAt
+        ? await prisma.dmLog.findFirst({
+            where: {
+              automationId: automation.id,
+              commenterId: userId,
+              status: "SENT",
+              dmSentAt: { gt: revealedAt },
+              NOT: { commentId: { startsWith: "reveal:" } },
+            },
+            orderBy: { dmSentAt: "desc" },
+            select: { id: true },
+          })
+        : null;
+      if (!newerOpening) return;
+      sequenceKey = newerOpening.id;
+    }
   }
 
   // Personalize {username} from the opening DM log for this user, if present.
@@ -1227,7 +1251,9 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
         },
         {
           delay: delayMs,
-          jobId: `followup_${automation.id}_${userId}`,
+          // One follow-up per sequence: repeat taps share the id, a new
+          // comment's sequence gets its own.
+          jobId: `followup_${automation.id}_${userId}_${sequenceKey}`,
         },
       );
     }

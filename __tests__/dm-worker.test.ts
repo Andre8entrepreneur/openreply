@@ -814,6 +814,50 @@ describe("DM Worker — Full Pipeline", () => {
     expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
   });
 
+  it("delivers the reveal again when a new comment restarted the sequence", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...mockAutomation,
+      trackedLinks: [],
+    });
+    const revealedAt = new Date("2026-11-20T10:00:00Z");
+    mockPrisma.dmLog.findUnique.mockResolvedValue({
+      id: "existing_reveal",
+      status: "SENT",
+      dmSentAt: revealedAt,
+    });
+    // A comment on another reel sent the opening DM again, after the reveal.
+    mockPrisma.dmLog.findFirst.mockImplementation(
+      async (args: { where?: { status?: string; dmSentAt?: unknown } } = {}) =>
+        args.where?.dmSentAt
+          ? { id: "new_opening_log" }
+          : args.where?.status === "SENT"
+            ? null
+            : { commenterName: "commenter_user" }
+    );
+
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "reveal:auto_789:open",
+        mid: "mid_new_sequence_tap",
+      })
+    );
+
+    expect(mockPrisma.dmLog.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          automationId: "auto_789",
+          commenterId: "commenter_999",
+          dmSentAt: { gt: revealedAt },
+        }),
+      })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalled();
+  });
+
   it("should not let a read fallback bypass the follow gate", async () => {
     mockPrisma.automation.findMany.mockResolvedValue([]);
     mockPrisma.automation.findFirst.mockResolvedValue({
