@@ -49,6 +49,8 @@ export async function expireOldCampaigns(
       autoExpiredAt: null,
       matchAnyPost: false,
       pendingNextReel: false,
+      // Caption campaigns keep picking up new reels, so they never expire.
+      captionMatch: null,
       OR: [{ postId: { not: null } }, { postIds: { isEmpty: false } }],
     },
     select: {

@@ -43,6 +43,7 @@ describe("expireOldCampaigns", () => {
       autoExpiredAt: null,
       matchAnyPost: false,
       pendingNextReel: false,
+      captionMatch: null,
       OR: [{ postId: { not: null } }, { postIds: { isEmpty: false } }],
     });
   });

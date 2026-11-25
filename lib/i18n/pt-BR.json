@@ -456,5 +456,12 @@
   "{count} selected": "{count} selecionados",
   "Clear": "Limpar",
   "Pick at least one post or reel to trigger the campaign.": "Escolha pelo menos uma publicação ou reel para acionar a campanha.",
-  "+{count} more": "+{count}"
+  "+{count} more": "+{count}",
+  "posts or reels whose caption contains": "publicações ou reels cuja legenda contém",
+  "e.g. #systeme": "ex.: #sistema",
+  "Type a word, hashtag or phrase from your captions.": "Digite uma palavra, hashtag ou frase das suas legendas.",
+  "Loading your posts…": "Carregando suas publicações…",
+  "{count} posts match today. New reels with this caption join automatically.": "{count} publicações correspondem hoje. Novos reels com essa legenda entram automaticamente.",
+  "Type the caption text that should trigger the campaign.": "Digite o texto da legenda que deve acionar a campanha.",
+  "Posts whose caption contains “{text}”": "Publicações cuja legenda contém “{text}”"
 }

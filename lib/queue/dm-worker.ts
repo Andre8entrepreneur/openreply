@@ -1,3 +1,4 @@
+import { attachCaptionMatches } from "@/lib/campaigns/caption";
 import {
   classifySendError,
   hasLegacyUnconfirmedDelivery,
@@ -292,6 +293,15 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     originalMediaId,
   } = job.data;
   const requeueAttempt = job.data.requeueAttempt ?? 0;
+
+  // Caption campaigns pick up a new reel on its first comment: if its caption
+  // matches, it is attached here so the lookup below already includes it. An
+  // ad copy is checked through the post it was made from.
+  await attachCaptionMatches({
+    accountConnectionId: job.data.accountConnectionId,
+    instagramAccountId,
+    mediaId: originalMediaId ?? mediaId,
+  });
 
   const automations = await prisma.automation.findMany({
     where: {

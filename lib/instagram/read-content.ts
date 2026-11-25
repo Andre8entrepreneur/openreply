@@ -150,3 +150,21 @@ export async function getUserInfo({
       : {}),
   };
 }
+
+/**
+ * Caption of one post/reel. Meta reads it directly; Zernio has no single-media
+ * read, so the recent posts list is searched (a brand-new reel is always in it).
+ */
+export async function getMediaCaption({
+  context,
+  mediaId,
+}: {
+  context: InstagramContext;
+  mediaId: string;
+}): Promise<{ caption: string | null; permalink: string | null }> {
+  if (context.provider === "META")
+    return meta.getMediaCaption(context.accessToken, mediaId);
+  const recent = await getUserMedia({ context, limit: 50 });
+  const hit = recent.find((m) => m.id === mediaId);
+  return { caption: hit?.caption ?? null, permalink: hit?.permalink ?? null };
+}

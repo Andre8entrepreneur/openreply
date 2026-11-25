@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { attachPendingNextReels } from "@/lib/automation/attach-next-reel";
+import { syncCaptionCampaigns } from "@/lib/campaigns/caption";
 
 /**
  * Binds "next reel" campaigns to a real post.
@@ -23,9 +24,12 @@ export async function GET(request: NextRequest) {
   }
 
   const result = await attachPendingNextReels();
+  // Caption campaigns: add recent reels whose caption matches, so they show
+  // on the campaign even before their first comment attaches them.
+  const captions = await syncCaptionCampaigns();
 
   return NextResponse.json({
     success: true,
-    data: result,
+    data: { ...result, captionCampaigns: captions },
   });
 }

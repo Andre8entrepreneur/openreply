@@ -17,6 +17,10 @@ import {
 import { buildReportUrl, generateReportShareSlug } from "@/lib/reports/share";
 import { MAX_CAMPAIGN_POSTS, normalizePostIds } from "@/lib/campaigns/posts";
 import {
+  MAX_CAPTION_MATCH_LENGTH,
+  syncCaptionCampaign,
+} from "@/lib/campaigns/caption";
+import {
   canManageWorkspace,
   getCurrentWorkspaceContext,
 } from "@/lib/workspace-access";
@@ -39,6 +43,13 @@ const createAutomationSchema = z
       .max(MAX_CAMPAIGN_POSTS)
       .optional()
       .default([]),
+    // Caption trigger: every post/reel whose caption contains this text.
+    captionMatch: z
+      .string()
+      .trim()
+      .max(MAX_CAPTION_MATCH_LENGTH)
+      .optional()
+      .nullable(),
     pendingNextReel: z.boolean().optional().default(false),
     matchAnyPost: z.boolean().optional().default(false),
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
@@ -84,7 +95,8 @@ const createAutomationSchema = z
       d.matchAnyPost ||
       d.pendingNextReel ||
       Boolean(d.postId) ||
-      d.postIds.length > 0,
+      d.postIds.length > 0 ||
+      Boolean(d.captionMatch),
     { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
   )
   // And it must match either specific words or any word.
@@ -107,6 +119,12 @@ const updateAutomationSchema = z.object({
   postId: z.string().min(1).optional().nullable(),
   postUrl: z.string().url().optional().nullable(),
   postIds: z.array(z.string().min(1)).max(MAX_CAMPAIGN_POSTS).optional(),
+  captionMatch: z
+    .string()
+    .trim()
+    .max(MAX_CAPTION_MATCH_LENGTH)
+    .optional()
+    .nullable(),
   pendingNextReel: z.boolean().optional(),
   matchAnyPost: z.boolean().optional(),
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
@@ -373,7 +391,12 @@ export async function POST(request: NextRequest) {
   const { pendingNextReel, matchAnyPost, matchAnyWord, openingDmEnabled } =
     parsed.data;
   // A post is only stored for the "specific post" trigger.
-  const isSpecificPost = !pendingNextReel && !matchAnyPost;
+  const captionMatch =
+    !pendingNextReel && !matchAnyPost
+      ? parsed.data.captionMatch?.trim() || null
+      : null;
+  // Caption campaigns get their posts from the library scan right after create.
+  const isSpecificPost = !pendingNextReel && !matchAnyPost && !captionMatch;
   const postIds = isSpecificPost
     ? normalizePostIds(parsed.data.postIds, parsed.data.postId)
     : [];
@@ -394,6 +417,7 @@ export async function POST(request: NextRequest) {
       // A next-reel campaign has no post yet; the cron binds it once a reel is posted.
       postId: postIds[0] ?? null,
       postIds,
+      captionMatch,
       // postUrl belongs to the primary post, so drop it if it was sent for
       // a post that is no longer first in the list.
       postUrl:
@@ -448,6 +472,14 @@ export async function POST(request: NextRequest) {
       trackedLinks: true,
     },
   });
+
+  if (captionMatch) {
+    const matched = await syncCaptionCampaign(automation.id);
+    return NextResponse.json(
+      { success: true, data: { ...automation, captionMatchedPosts: matched } },
+      { status: 201 }
+    );
+  }
 
   return NextResponse.json(
     { success: true, data: automation },
@@ -528,11 +560,24 @@ export async function PATCH(request: NextRequest) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
   }
+  if (automationData.captionMatch !== undefined) {
+    automationData.captionMatch = automationData.captionMatch?.trim() || null;
+  }
+  const nextCaption =
+    automationData.captionMatch !== undefined
+      ? automationData.captionMatch
+      : existing.captionMatch;
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
     automationData.postIds = [];
+    automationData.captionMatch = null;
+  } else if (nextCaption) {
+    // Caption campaign: its posts come from the caption, not from the request.
+    delete automationData.postIds;
+    delete automationData.postId;
+    delete automationData.postUrl;
   } else if (
     automationData.postIds !== undefined ||
     automationData.postId !== undefined
@@ -596,6 +641,19 @@ export async function PATCH(request: NextRequest) {
 
     return campaign;
   });
+
+  // Re-scan the library when the caption text is new or changed.
+  if (
+    updated.captionMatch &&
+    (updated.captionMatch !== existing.captionMatch ||
+      updated.postIds.length === 0)
+  ) {
+    const matched = await syncCaptionCampaign(updated.id);
+    return NextResponse.json({
+      success: true,
+      data: { ...updated, captionMatchedPosts: matched },
+    });
+  }
 
   return NextResponse.json({ success: true, data: updated });
 }

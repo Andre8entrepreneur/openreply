@@ -19,6 +19,7 @@ interface Campaign {
   name: string;
   postId: string | null;
   postIds?: string[];
+  captionMatch?: string | null;
   postUrl: string | null;
   pendingNextReel: boolean;
   matchAnyPost: boolean;
@@ -202,7 +203,9 @@ export default function CampaignDetailPage() {
     ? t("Any post or reel")
     : campaign.pendingNextReel
       ? t("Your next reel")
-      : (campaign.postIds?.length ?? 0) > 1
+      : campaign.captionMatch
+        ? `${t("Posts whose caption contains “{text}”", { text: campaign.captionMatch })} · ${t("{count} posts", { count: campaign.postIds?.length ?? 0 })}`
+        : (campaign.postIds?.length ?? 0) > 1
         ? t("{count} posts", { count: campaign.postIds!.length })
         : t("A specific post or reel");
   const matchText = campaign.matchAnyWord

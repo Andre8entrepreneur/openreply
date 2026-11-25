@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
+import CaptionMatchPreview from "@/components/caption-match-preview";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import {
@@ -25,7 +26,7 @@ import {
   type ImportRow,
 } from "@/lib/import-queue";
 
-type TriggerScope = "specific" | "any" | "next";
+type TriggerScope = "specific" | "caption" | "any" | "next";
 type MatchMode = "specific" | "any";
 
 interface LoadedCampaign {
@@ -33,6 +34,7 @@ interface LoadedCampaign {
   name: string;
   postId: string | null;
   postIds?: string[];
+  captionMatch?: string | null;
   postUrl: string | null;
   pendingNextReel: boolean;
   matchAnyPost: boolean;
@@ -154,6 +156,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   // postId -> permalink, for the posts picked in this session.
   const [postUrls, setPostUrls] = useState<Record<string, string>>({});
   const postId = postIds[0] ?? null;
+  // Caption trigger: every post/reel whose caption contains this text.
+  const [captionMatch, setCaptionMatch] = useState("");
   const [postThumb, setPostThumb] = useState<string | null>(null);
   const [postCaption, setPostCaption] = useState("");
 
@@ -259,7 +263,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setName(c.name);
         setSelectedAccountId(c.instagramAccountId);
         setTriggerScope(
-          c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
+          c.matchAnyPost
+            ? "any"
+            : c.pendingNextReel
+              ? "next"
+              : c.captionMatch
+                ? "caption"
+                : "specific"
         );
         const loadedIds = c.postIds?.length
           ? c.postIds
@@ -267,6 +277,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             ? [c.postId]
             : [];
         setPostIds(loadedIds);
+        setCaptionMatch(c.captionMatch ?? "");
         setPostUrls(c.postId && c.postUrl ? { [c.postId]: c.postUrl } : {});
         setMatchMode(c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
@@ -406,6 +417,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (!selectedAccountId) return setError(t("Connect an Instagram account first."));
     if (triggerScope === "specific" && !postId)
       return setError(t("Pick at least one post or reel to trigger the campaign."));
+    if (triggerScope === "caption" && !captionMatch.trim())
+      return setError(t("Type the caption text that should trigger the campaign."));
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
@@ -419,6 +432,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       instagramAccountId: selectedAccountId,
       postId: triggerScope === "specific" ? postId : null,
       postIds: triggerScope === "specific" ? postIds : [],
+      captionMatch: triggerScope === "caption" ? captionMatch.trim() : null,
       postUrl:
         triggerScope === "specific" && postId ? postUrls[postId] ?? null : null,
       matchAnyPost: triggerScope === "any",
@@ -719,6 +733,27 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 instagramAccountId={selectedAccountId}
                 usedPostIds={usedPosts}
                 onSelect={handlePostSelect}
+              />
+            </div>
+          )}
+          <Radio
+            checked={triggerScope === "caption"}
+            onSelect={() => setTriggerScope("caption")}
+          >
+            {t("posts or reels whose caption contains")}
+          </Radio>
+          {triggerScope === "caption" && (
+            <div className="space-y-2 rounded-lg border border-border p-2">
+              <input
+                value={captionMatch}
+                onChange={(e) => setCaptionMatch(e.target.value)}
+                placeholder={t("e.g. #systeme")}
+                maxLength={200}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+              />
+              <CaptionMatchPreview
+                instagramAccountId={selectedAccountId}
+                pattern={captionMatch}
               />
             </div>
           )}

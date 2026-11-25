@@ -648,6 +648,22 @@ export async function getUserMedia(
   return data.data;
 }
 
+/** Caption and permalink of one media item. */
+export async function getMediaCaption(
+  accessToken: string,
+  mediaId: string
+): Promise<{ caption: string | null; permalink: string | null }> {
+  const url = new URL(`${instagramGraphBase()}/${encodeURIComponent(mediaId)}`);
+  url.searchParams.set("fields", "caption,permalink");
+  url.searchParams.set("access_token", accessToken);
+
+  const response = await fetch(url.toString());
+  const data = await handleResponse<{ caption?: string; permalink?: string }>(
+    response
+  );
+  return { caption: data.caption ?? null, permalink: data.permalink ?? null };
+}
+
 /** Publish time (ISO string) of one media item. */
 export async function getMediaTimestamp(
   accessToken: string,

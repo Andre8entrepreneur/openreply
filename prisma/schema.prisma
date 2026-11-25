@@ -196,6 +196,10 @@ model Automation {
   /// always mirrors postIds[0] so code that shows one thumbnail or link keeps
   /// working; matching uses the whole list.
   postIds        String[] @default([])
+  /// When set, the campaign covers every post/reel whose caption contains this
+  /// text (case and accent insensitive). Matching posts are kept in postIds;
+  /// new ones join on save, on the daily cron, or on their first comment.
+  captionMatch   String?
   pendingNextReel Boolean @default(false)
   matchAnyPost   Boolean @default(false)
   keywords       String[]

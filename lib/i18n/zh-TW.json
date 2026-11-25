@@ -456,5 +456,12 @@
   "{count} selected": "已選 {count} 則",
   "Clear": "清除",
   "Pick at least one post or reel to trigger the campaign.": "請至少選擇一則觸發此活動的貼文或 Reels。",
-  "+{count} more": "+{count}"
+  "+{count} more": "+{count}",
+  "posts or reels whose caption contains": "說明文字包含以下內容的貼文或 Reels",
+  "e.g. #systeme": "例如 #systeme",
+  "Type a word, hashtag or phrase from your captions.": "輸入說明文字中的字詞、主題標籤或句子。",
+  "Loading your posts…": "正在載入貼文…",
+  "{count} posts match today. New reels with this caption join automatically.": "目前有 {count} 則貼文符合。之後含此說明文字的新 Reels 會自動加入。",
+  "Type the caption text that should trigger the campaign.": "請輸入觸發此活動的說明文字。",
+  "Posts whose caption contains “{text}”": "說明文字包含「{text}」的貼文"
 }
