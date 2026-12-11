@@ -224,6 +224,11 @@ model Automation {
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
+  /// Send the DM at most once per person: a later matching comment from
+  /// someone this campaign already DMed still gets the public reply, but no
+  /// second DM. Off by default, because sequence campaigns rely on a new
+  /// comment restarting the sequence.
+  dmOncePerPerson Boolean @default(false)
   isActive       Boolean @default(true)
   /// Set when the daily job switched this campaign off because its post was
   /// older than the expiry window. Switching the campaign back on does not

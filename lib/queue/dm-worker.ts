@@ -282,6 +282,56 @@ function connectionScope(data: DmQueueJob) {
   return data.accountConnectionId ? { instagramAccountId: data.accountConnectionId } : {};
 }
 
+// A PENDING row older than this is treated as abandoned (a crashed job), so it
+// can never block the person's later comments for good. Rate-limit requeues
+// come back well inside it.
+const ONCE_PER_PERSON_PENDING_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * For "once per person" campaigns: true when another of this person's
+ * comments already owns the campaign's DM. That is the case when its DM went
+ * out or may have (an in-flight claim sets dmDeliveryUnconfirmed), or when it
+ * arrived first and is still being processed. Up to 5 jobs run at once, so two
+ * quick comments from one person can be in flight together; deferring to the
+ * earlier row makes exactly one of them send. A row that failed or was skipped
+ * does not count, so a person whose first DM never landed can still get it.
+ */
+async function personAlreadyServed({
+  automationId,
+  commenterId,
+  commentId,
+  ownLog,
+}: {
+  automationId: string;
+  commenterId: string;
+  commentId: string;
+  ownLog: { id: string; createdAt: Date };
+}): Promise<boolean> {
+  const other = await prisma.dmLog.findFirst({
+    where: {
+      automationId,
+      commenterId,
+      commentId: { not: commentId },
+      OR: [
+        { status: "SENT" },
+        { dmDeliveryUnconfirmed: true },
+        {
+          status: "PENDING",
+          createdAt: {
+            gte: new Date(Date.now() - ONCE_PER_PERSON_PENDING_WINDOW_MS),
+          },
+          OR: [
+            { createdAt: { lt: ownLog.createdAt } },
+            { createdAt: ownLog.createdAt, id: { lt: ownLog.id } },
+          ],
+        },
+      ],
+    },
+    select: { id: true },
+  });
+  return Boolean(other);
+}
+
 async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   const {
     instagramAccountId,
@@ -450,7 +500,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       continue;
     }
 
-    await prisma.dmLog.upsert({
+    const ownLog = await prisma.dmLog.upsert({
       where: { automationId_commentId: { automationId: automation.id, commentId } },
       create: {
         workspaceId: automation.workspaceId,
@@ -520,6 +570,29 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // DM already sent on an earlier pass; the public reply retry above was all
     // this run needed. Don't re-send the DM.
     if (!needsDm) continue;
+
+    if (
+      automation.dmOncePerPerson &&
+      (await personAlreadyServed({
+        automationId: automation.id,
+        commenterId,
+        commentId,
+        ownLog,
+      }))
+    ) {
+      await prisma.dmLog.update({
+        where: {
+          automationId_commentId: { automationId: automation.id, commentId },
+        },
+        data: {
+          status: "SKIPPED_DEDUP",
+          matchedKeyword: matchResult.matchedKeyword,
+          errorMessage:
+            "Already sent this person the DM for this campaign (once per person)",
+        },
+      });
+      continue;
+    }
 
     // Meta allows exactly ONE private reply per comment, ever — across every
     // campaign. When several campaigns match the same comment (duplicated

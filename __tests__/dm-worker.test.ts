@@ -1082,6 +1082,92 @@ describe("DM Worker — one private reply per comment", () => {
   });
 });
 
+describe("DM Worker — once per person", () => {
+  const ownLog = { id: "log_new", createdAt: new Date("2026-12-11T10:00:00Z") };
+  const oncePerPerson = {
+    ...mockAutomation,
+    dmOncePerPerson: true,
+    publicReplyEnabled: true,
+    publicReplyMessages: ["Sent! Check your DMs 📩"],
+  };
+
+  // The per-person lookup is the findFirst call that filters on commenterId;
+  // the cross-campaign check (status SENT, no commenterId) keeps its default.
+  function personLookup(result: { id: string } | null) {
+    mockPrisma.dmLog.findFirst.mockImplementation(
+      async (args: { where?: { status?: string; commenterId?: string } } = {}) => {
+        if (args.where?.commenterId) return result;
+        return args.where?.status === "SENT" ? null : { commenterName: "commenter_user" };
+      }
+    );
+  }
+
+  beforeEach(() => {
+    mockPrisma.automation.findMany.mockResolvedValue([oncePerPerson]);
+    mockPrisma.dmLog.upsert.mockResolvedValue(ownLog);
+  });
+
+  it("skips the DM but still replies publicly when the person already has it", async () => {
+    personLookup({ id: "log_earlier" });
+    const { sendCommentReply } = await import("@/lib/meta/client");
+    vi.mocked(sendCommentReply).mockResolvedValue({ id: "public-reply" });
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(sendCommentReply).toHaveBeenCalledTimes(1);
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: "SKIPPED_DEDUP",
+          errorMessage: expect.stringContaining("once per person"),
+        }),
+      })
+    );
+  });
+
+  it("sends the DM to a first-time commenter, checking only their other comments", async () => {
+    personLookup(null);
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    const lookup = mockPrisma.dmLog.findFirst.mock.calls
+      .map(([args]) => args)
+      .find((args) => args?.where?.commenterId);
+    expect(lookup.where).toMatchObject({
+      automationId: "auto_789",
+      commenterId: "commenter_999",
+      commentId: { not: "comment_555" },
+    });
+    // Only an earlier comment still in flight wins a tie, so two quick
+    // comments from one person send exactly one DM.
+    const pending = lookup.where.OR.find(
+      (clause: { status?: string }) => clause.status === "PENDING"
+    );
+    expect(pending.OR).toEqual([
+      { createdAt: { lt: ownLog.createdAt } },
+      { createdAt: ownLog.createdAt, id: { lt: ownLog.id } },
+    ]);
+  });
+
+  it("never looks the person up when the campaign is not once per person", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
+    personLookup({ id: "log_earlier" });
+
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(
+      mockPrisma.dmLog.findFirst.mock.calls.some(([args]) => args?.where?.commenterId)
+    ).toBe(false);
+  });
+});
+
 describe("DM Worker — DM keyword trigger", () => {
   const dmTriggerAutomation = {
     ...mockAutomation,
