@@ -125,7 +125,12 @@ export async function exchangeCodeForToken(
     );
   }
 
-  const data = await response.json();
+  const raw = await response.json();
+  // Instagram has returned both { access_token, user_id } and { data: [ { access_token, user_id, permissions } ] }
+  const data = Array.isArray(raw?.data) ? raw.data[0] ?? {} : raw;
+  if (!data.access_token) {
+    throw new Error(`Token exchange returned no access_token (keys: ${Object.keys(raw ?? {}).join(", ")})`);
+  }
   return {
     accessToken: data.access_token,
     userId: String(data.user_id),

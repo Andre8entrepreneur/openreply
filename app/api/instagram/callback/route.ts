@@ -47,8 +47,23 @@ export async function GET(request: NextRequest) {
       code,
       redirectUri
     );
-    const { accessToken: longLivedToken, expiresIn } =
-      await getLongLivedToken(shortLivedToken);
+    let longLivedToken: string;
+    let expiresIn: number;
+    try {
+      ({ accessToken: longLivedToken, expiresIn } = await getLongLivedToken(shortLivedToken));
+    } catch (exchangeError) {
+      // Instagram refuses the long-lived exchange when the authorising account has no role on the app
+      // (Standard Access) or is not the account meant to be connected: name it in the error.
+      let who = "unknown account";
+      try {
+        const u = await getUserInfo(shortLivedToken);
+        who = `@${u.username} (${u.user_id ?? u.id})`;
+      } catch (lookupError) {
+        who = `unreadable: ${lookupError instanceof Error ? lookupError.message.slice(0, 160) : "?"}`;
+      }
+      console.error("[Instagram Callback] long-lived exchange refused", { who, tokenPrefix: shortLivedToken.slice(0, 4), tokenLength: shortLivedToken.length });
+      throw new Error(`${exchangeError instanceof Error ? exchangeError.message : String(exchangeError)} · authorised account: ${who}`);
+    }
     const userInfo = await getUserInfo(longLivedToken);
     // Webhooks and the messaging API key off the professional account ID
     // (user_id), not the app-scoped `id`. Store user_id so comment webhooks
