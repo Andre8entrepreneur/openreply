@@ -1,5 +1,9 @@
 import { getMetaGraphApiVersion, requireEnv } from "@/lib/env";
 
+// Token exchange / refresh live on the unversioned host (Meta docs: graph.instagram.com/access_token and
+// /refresh_access_token). With a version prefix Instagram answers « Unsupported request - method type: get ».
+const INSTAGRAM_GRAPH_ROOT = "https://graph.instagram.com";
+
 function instagramGraphBase() {
   return `https://graph.instagram.com/${getMetaGraphApiVersion()}`;
 }
@@ -812,7 +816,7 @@ export async function getFollowerCountSeries(
 export async function getLongLivedToken(
   shortLivedToken: string
 ): Promise<{ accessToken: string; expiresIn: number }> {
-  const url = new URL(`${instagramGraphBase()}/access_token`);
+  const url = new URL(`${INSTAGRAM_GRAPH_ROOT}/access_token`);
   url.searchParams.set("grant_type", "ig_exchange_token");
   url.searchParams.set("client_secret", requireEnv("INSTAGRAM_APP_SECRET"));
   url.searchParams.set("access_token", shortLivedToken);
@@ -829,7 +833,7 @@ export async function getLongLivedToken(
 export async function refreshLongLivedToken(
   longLivedToken: string
 ): Promise<{ accessToken: string; expiresIn: number }> {
-  const url = new URL(`${instagramGraphBase()}/refresh_access_token`);
+  const url = new URL(`${INSTAGRAM_GRAPH_ROOT}/refresh_access_token`);
   url.searchParams.set("grant_type", "ig_refresh_token");
   url.searchParams.set("access_token", longLivedToken);
 
