@@ -21,6 +21,12 @@ import {
   syncCaptionCampaign,
 } from "@/lib/campaigns/caption";
 import {
+  cleanVariants,
+  MAX_INTRO_LENGTH,
+  MAX_MESSAGE_VARIANTS,
+  VARIANT_LISTS,
+} from "@/lib/campaigns/variants";
+import {
   canManageWorkspace,
   getCurrentWorkspaceContext,
 } from "@/lib/workspace-access";
@@ -28,6 +34,10 @@ import {
 // This list is read-your-writes (created/imported campaigns must show up
 // immediately), so never cache it at the route or CDN layer.
 export const dynamic = "force-dynamic";
+
+/** A list of wordings the campaign rotates through. */
+const variantList = (maxLength = 1000) =>
+  z.array(z.string().max(maxLength)).max(MAX_MESSAGE_VARIANTS);
 
 const createAutomationSchema = z
   .object({
@@ -70,11 +80,11 @@ const createAutomationSchema = z
     followUpDelayMinutes: z.number().int().min(0).max(1440).optional().default(0),
     publicReplyEnabled: z.boolean().optional().default(false),
     publicReplyMessage: z.string().max(1000).optional().nullable(),
-    publicReplyMessages: z
-      .array(z.string().max(1000))
-      .max(10)
-      .optional()
-      .default([]),
+    publicReplyMessages: variantList().optional().default([]),
+    openingDmMessages: variantList().optional().default([]),
+    lateOpeningDmMessages: variantList().optional().default([]),
+    followPromptMessages: variantList().optional().default([]),
+    dmIntroMessages: variantList(MAX_INTRO_LENGTH).optional().default([]),
     // Empty string means "no tracked link"; a URL sets one.
     trackedDestinationUrl: z
       .union([z.string().url(), z.literal("")])
@@ -143,7 +153,11 @@ const updateAutomationSchema = z.object({
   followUpDelayMinutes: z.number().int().min(0).max(1440).optional(),
   publicReplyEnabled: z.boolean().optional(),
   publicReplyMessage: z.string().max(1000).optional().nullable(),
-  publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
+  publicReplyMessages: variantList().optional(),
+  openingDmMessages: variantList().optional(),
+  lateOpeningDmMessages: variantList().optional(),
+  followPromptMessages: variantList().optional(),
+  dmIntroMessages: variantList(MAX_INTRO_LENGTH).optional(),
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
   reportShareEnabled: z.boolean().optional(),
@@ -175,9 +189,18 @@ export async function GET(request: NextRequest) {
     instagramAccountId && instagramAccountId !== "all"
       ? { instagramAccountId }
       : {};
+  // ?id= returns that one campaign with its rotating messages. The full list
+  // leaves them out: at 200 wordings per message they would push the response
+  // past what a serverless function may return.
+  const campaignId = request.nextUrl.searchParams.get("id");
 
   const automations = await prisma.automation.findMany({
-    where: { workspaceId, ...accountFilter },
+    where: {
+      workspaceId,
+      ...accountFilter,
+      ...(campaignId ? { id: campaignId } : {}),
+    },
+    omit: campaignId ? undefined : VARIANT_LISTS,
     include: {
       instagramAccount: {
         select: { username: true, instagramId: true },
@@ -400,15 +423,13 @@ export async function POST(request: NextRequest) {
   const postIds = isSpecificPost
     ? normalizePostIds(parsed.data.postIds, parsed.data.postId)
     : [];
-  const publicReplyList = (
+  const publicReplyList = cleanVariants(
     parsed.data.publicReplyMessages.length > 0
       ? parsed.data.publicReplyMessages
       : parsed.data.publicReplyMessage
         ? [parsed.data.publicReplyMessage]
         : []
-  )
-    .map((m) => m.trim())
-    .filter(Boolean);
+  );
 
   const automation = await prisma.automation.create({
     data: {
@@ -430,7 +451,14 @@ export async function POST(request: NextRequest) {
       matchAnyWord,
       dmTriggerEnabled: parsed.data.dmTriggerEnabled,
       dmMessage: parsed.data.dmMessage,
+      dmIntroMessages: cleanVariants(parsed.data.dmIntroMessages),
       openingDmEnabled,
+      openingDmMessages: openingDmEnabled
+        ? cleanVariants(parsed.data.openingDmMessages)
+        : [],
+      lateOpeningDmMessages: openingDmEnabled
+        ? cleanVariants(parsed.data.lateOpeningDmMessages)
+        : [],
       openingDmMessage: openingDmEnabled
         ? parsed.data.openingDmMessage || null
         : null,
@@ -442,6 +470,9 @@ export async function POST(request: NextRequest) {
       followPromptMessage: parsed.data.requireFollow
         ? parsed.data.followPromptMessage || null
         : null,
+      followPromptMessages: parsed.data.requireFollow
+        ? cleanVariants(parsed.data.followPromptMessages)
+        : [],
       followPromptButtonLabel: parsed.data.requireFollow
         ? parsed.data.followPromptButtonLabel || null
         : null,
@@ -551,10 +582,13 @@ export async function PATCH(request: NextRequest) {
   if (automationData.openingDmEnabled === false) {
     automationData.openingDmMessage = null;
     automationData.openingDmButtonLabel = null;
+    automationData.openingDmMessages = [];
+    automationData.lateOpeningDmMessages = [];
   }
   if (automationData.requireFollow === false) {
     automationData.followPromptMessage = null;
     automationData.followPromptButtonLabel = null;
+    automationData.followPromptMessages = [];
   }
   if (automationData.followUpEnabled === false) {
     automationData.followUpMessage = null;
@@ -604,11 +638,18 @@ export async function PATCH(request: NextRequest) {
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {
-    const list = automationData.publicReplyMessages
-      .map((m) => m.trim())
-      .filter(Boolean);
+    const list = cleanVariants(automationData.publicReplyMessages);
     automationData.publicReplyMessages = list;
     automationData.publicReplyMessage = list[0] ?? null;
+  }
+  for (const field of [
+    "openingDmMessages",
+    "lateOpeningDmMessages",
+    "followPromptMessages",
+    "dmIntroMessages",
+  ] as const) {
+    const list = automationData[field];
+    if (list !== undefined) automationData[field] = cleanVariants(list);
   }
   if (automationData.publicReplyEnabled === false) {
     automationData.publicReplyMessages = [];

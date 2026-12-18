@@ -7,7 +7,9 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockGet, mockEval, mockDel, mockDecr } = vi.hoisted(() => ({
+const { mockGet, mockEval, mockDel, mockDecr, mockIncr, mockExpire } = vi.hoisted(() => ({
+  mockIncr: vi.fn(),
+  mockExpire: vi.fn(),
   mockGet: vi.fn(),
   mockEval: vi.fn(),
   mockDel: vi.fn(),
@@ -22,6 +24,8 @@ vi.mock("ioredis", () => {
     this.eval = mockEval;
     this.del = mockDel;
     this.decr = mockDecr;
+    this.incr = mockIncr;
+    this.expire = mockExpire;
     return this;
   });
   return { default: MockRedis };
@@ -34,6 +38,7 @@ import {
   incrementDMCounter,
   reserveDMSlot,
   releaseDMSlot,
+  reservePublicReplySlot,
   RATE_LIMIT_MAX,
 } from "../lib/utils/rate-limiter";
 
@@ -155,5 +160,37 @@ describe("releaseDMSlot", () => {
 
     expect(count).toBe(0);
     expect(mockDel).toHaveBeenCalledWith("rate:dm:account_123");
+  });
+});
+
+describe("reservePublicReplySlot", () => {
+  const counts = new Map<string, number>();
+  beforeEach(() => {
+    counts.clear();
+    mockIncr.mockImplementation(async (key: string) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return counts.get(key);
+    });
+  });
+
+  it("has no cap, and costs nothing, until the account sets one", async () => {
+    expect(await reservePublicReplySlot("ig", null)).toBe(true);
+    expect(mockIncr).not.toHaveBeenCalled();
+  });
+
+  it.each([30, 7, 1])("lets through exactly %i in an hour, spread over it", async (cap) => {
+    const perSlice: number[] = [];
+    for (let slice = 0; slice < 6; slice++) {
+      let sent = 0;
+      for (let i = 0; i < 40; i++)
+        if (await reservePublicReplySlot("ig", cap, slice * 600_000 + i * 1000)) sent++;
+      perSlice.push(sent);
+    }
+    expect(perSlice.reduce((a, b) => a + b)).toBe(cap);
+    expect(Math.max(...perSlice)).toBeLessThanOrEqual(Math.ceil(cap / 6));
+  });
+
+  it("sends none at all with a cap of 0", async () => {
+    expect(await reservePublicReplySlot("ig", 0)).toBe(false);
   });
 });

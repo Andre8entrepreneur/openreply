@@ -6,6 +6,9 @@ import {
   isDeliveryUnconfirmed,
 } from "@/lib/instagram/delivery-errors";
 import { claimCommentDelivery, MAX_COMMENT_SEND_ATTEMPTS } from "./comment-delivery";
+import { loadVariantLists, pickVariant } from "./message-variants";
+import { isLateReply, publicToDmPauseMs, randomReplyDelayMs } from "./reply-delay";
+import { MAX_DM_LENGTH, VARIANT_LISTS } from "@/lib/campaigns/variants";
 import { createHash } from "node:crypto";
 import { UnrecoverableError, Worker, type Job } from "bullmq";
 import {
@@ -45,6 +48,7 @@ import {
   releaseDMSlot,
   reserveDailyDMSlot,
   releaseDailyDMSlot,
+  reservePublicReplySlot,
 } from "@/lib/utils/rate-limiter";
 import {
   releaseWorkspaceDMReservation,
@@ -195,6 +199,22 @@ type RevealAutomation = {
   trackedLinks: WorkerTrackedLink[];
   instagramAccount: { instagramId: string };
 };
+
+/**
+ * The campaign with one of its rotating opening lines in front of the DM text.
+ * Left as is when the two together would not fit in one Instagram message.
+ */
+async function withIntro<T extends { id: string; dmMessage: string }>(
+  automation: T,
+  intros: string[]
+): Promise<T> {
+  const intro = await pickVariant(automation.id, "intro", intros, null);
+  if (!intro) return automation;
+  const dmMessage = `${intro}\n${automation.dmMessage}`;
+  return dmMessage.length > MAX_DM_LENGTH
+    ? automation
+    : { ...automation, dmMessage };
+}
 
 /**
  * Deliver a campaign's reveal message as a direct message. Shared by the
@@ -376,6 +396,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         automationEnabled: true,
       },
     },
+    omit: VARIANT_LISTS,
     include: {
       instagramAccount: true,
       workspace: true,
@@ -423,7 +444,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     }
 
     const alreadyDmd = existingLog?.status === "SENT";
-    const alreadyPublicReplied = Boolean(existingLog?.publicReplySentAt);
+    // "Done" covers replies that were deliberately left out (hourly cap).
+    const alreadyPublicReplied = Boolean(
+      existingLog?.publicReplySentAt || existingLog?.publicReplySkipped
+    );
     const needsDm = !alreadyDmd && !existingLog?.dmDeliveryUnconfirmed &&
       (existingLog?.attempts ?? 0) < MAX_COMMENT_SEND_ATTEMPTS;
 
@@ -516,21 +540,38 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // Public reply leg — decoupled from the DM and posted first so a DM failure
     // (e.g. a non-follower whose messaging is restricted) never suppresses it.
     // Idempotent across retries via publicReplySentAt.
-    const replyPool =
-      automation.publicReplyMessages.length > 0
-        ? automation.publicReplyMessages
-        : automation.publicReplyMessage
-          ? [automation.publicReplyMessage]
-          : [];
-    if (
+    const variants = await loadVariantLists(automation);
+    const publicReplyDue =
       automation.publicReplyEnabled &&
-      replyPool.length > 0 &&
-      !existingLog?.publicReplySentAt &&
-      !existingLog?.publicReplyDeliveryUnconfirmed &&
-      await claimCommentDelivery(automation.id, commentId, "public")
+      (variants.publicReplyMessages.length > 0 ||
+        Boolean(automation.publicReplyMessage)) &&
+      !alreadyPublicReplied &&
+      !existingLog?.publicReplyDeliveryUnconfirmed;
+    if (
+      publicReplyDue &&
+      !(await reservePublicReplySlot(
+        instagramAccountId,
+        automation.instagramAccount.publicReplyHourlyLimit
+      ))
+    ) {
+      // Over the account's own cap on public replies: the DM still goes out.
+      await prisma.dmLog.update({
+        where: {
+          automationId_commentId: { automationId: automation.id, commentId },
+        },
+        data: { publicReplySkipped: true },
+      });
+    } else if (
+      publicReplyDue &&
+      (await claimCommentDelivery(automation.id, commentId, "public"))
     ) {
       try {
-        const chosen = replyPool[Math.floor(Math.random() * replyPool.length)];
+        const chosen = (await pickVariant(
+          automation.id,
+          "public",
+          variants.publicReplyMessages,
+          automation.publicReplyMessage
+        )) as string;
         const publicReply = renderMessageWithTracking({
           message: chosen,
           commenterName,
@@ -548,6 +589,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           },
           data: { publicReplySentAt: new Date(), publicReplyError: null, publicReplyDeliveryUnconfirmed: false },
         });
+        const pause = needsDm ? publicToDmPauseMs(automation.instagramAccount) : 0;
+        if (pause > 0)
+          await new Promise((resolve) => setTimeout(resolve, pause));
       } catch (error) {
         console.error(
           "[DM Worker] Public comment reply failed:",
@@ -713,7 +757,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             requeueAttempt: requeueAttempt + 1,
           },
           {
-            delay: rateLimit.requeueDelayMs,
+            // Spread out, or everything held back would leave at once.
+            delay:
+              rateLimit.requeueDelayMs +
+              randomReplyDelayMs(automation.instagramAccount),
             jobId: `comment_${instagramAccountId}_${commentId}_retry_${requeueAttempt + 1}`,
           }
         );
@@ -794,8 +841,16 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     let delivered = false;
     try {
       if (useOpeningDm) {
+        const late =
+          isLateReply(job.data.receivedAt) &&
+          variants.lateOpeningDmMessages.length > 0;
         const openingText = renderMessageWithTracking({
-          message: automation.openingDmMessage as string,
+          message: (await pickVariant(
+            automation.id,
+            late ? "late" : "opening",
+            late ? variants.lateOpeningDmMessages : variants.openingDmMessages,
+            automation.openingDmMessage
+          )) as string,
           commenterName,
           trackedLinks: [],
         });
@@ -813,7 +868,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       } else if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
           message:
-            automation.followPromptMessage ||
+            (await pickVariant(
+              automation.id,
+              "follow",
+              variants.followPromptMessages,
+              automation.followPromptMessage
+            )) ||
             "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
           commenterName,
         });
@@ -828,9 +888,13 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         });
       } else if (automation.trackedLinks.length > 0) {
         // Try button template first; if Meta rejects it, fall back to inline links.
+        const { dmMessage: revealText } = await withIntro(
+          automation,
+          variants.dmIntroMessages
+        );
         const bodyText =
           renderMessageWithoutLink({
-            message: automation.dmMessage,
+            message: revealText,
             commenterName,
           }) || "Here's your link:";
         const buttons = buildLinkButtons(
@@ -859,7 +923,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             formatError(buttonError)
           );
           const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
+            revealText,
             commenterName,
             automation.trackedLinks,
             bodyText,
@@ -879,7 +943,8 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         }
       } else {
         const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
+          message: (await withIntro(automation, variants.dmIntroMessages))
+            .dmMessage,
           commenterName,
           trackedLinks: automation.trackedLinks,
           recipientToken: hashRecipientId(commenterId),
@@ -1030,6 +1095,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
   const automation = await prisma.automation.findFirst({
     where: { id: automationId, isActive: true, ...connectionScope(job.data) },
+    omit: VARIANT_LISTS,
     include: {
       instagramAccount: true,
       workspace: true,
@@ -1208,7 +1274,12 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 
       const promptText = renderMessageWithoutLink({
         message:
-          automation.followPromptMessage ||
+          (await pickVariant(
+            automation.id,
+            "follow",
+            (await loadVariantLists(automation)).followPromptMessages,
+            automation.followPromptMessage
+          )) ||
           "quick favor before i send your link. i don't make any money from this, it's free. if you want to support me, just don't unfollow after, and star the repo on github if it helps you. tap the button once you're following and i'll send it over",
         commenterName,
       });
@@ -1235,6 +1306,13 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       return;
     }
   }
+
+  // Worded before anything is reserved or claimed: a database error here must
+  // not look like a send whose outcome is unknown.
+  const reveal = await withIntro(
+    automation,
+    (await loadVariantLists(automation)).dmIntroMessages
+  );
 
   const usage = await reserveWorkspaceDMSend(automation.workspaceId);
   if (!usage.allowed) {
@@ -1301,7 +1379,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       send: () =>
         sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: reveal,
           userId: userId,
           commenterName: commenterName,
           context: "postback",
@@ -1484,6 +1562,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       isActive: true,
       instagramAccount: { instagramId: instagramAccountId, automationEnabled: true },
     },
+    omit: VARIANT_LISTS,
     include: {
       instagramAccount: true,
       workspace: true,
@@ -1677,10 +1756,16 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     }
 
     try {
+      const variants = await loadVariantLists(automation);
       if (sendFollowPrompt) {
         const promptText = renderMessageWithoutLink({
           message:
-            automation.followPromptMessage ||
+            (await pickVariant(
+              automation.id,
+              "follow",
+              variants.followPromptMessages,
+              automation.followPromptMessage
+            )) ||
             "Almost there! Follow me and tap the button below to grab your link 💛",
           commenterName,
         });
@@ -1695,7 +1780,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       } else {
         await sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: await withIntro(automation, variants.dmIntroMessages),
           userId: senderId,
           commenterName: commenterName,
           context: "message trigger",

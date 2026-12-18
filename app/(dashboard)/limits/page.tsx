@@ -26,9 +26,26 @@ interface AccountLimits {
   provider: "META" | "ZERNIO";
   hourlyDmLimit: number;
   dailyDmLimit: number | null;
+  replyDelayMinSeconds: number;
+  replyDelayMaxSeconds: number;
+  lateReplyPercent: number;
+  lateReplyMinSeconds: number;
+  lateReplyMaxSeconds: number;
+  publicReplyHourlyLimit: number | null;
   hourlyUsed: number;
   dailyUsed: number;
   trend: { date: string; count: number }[];
+}
+
+interface LimitsUpdate {
+  hourlyDmLimit: number;
+  dailyDmLimit: number | null;
+  replyDelayMinSeconds: number;
+  replyDelayMaxSeconds: number;
+  lateReplyPercent: number;
+  lateReplyMinSeconds: number;
+  lateReplyMaxSeconds: number;
+  publicReplyHourlyLimit: number | null;
 }
 
 interface LimitsResponse {
@@ -112,12 +129,22 @@ function AccountLimitCard({
   account: AccountLimits;
   metaHourlyCap: number;
   canManage: boolean;
-  onSave: (id: string, hourlyDmLimit: number, dailyDmLimit: number | null) => Promise<string | null>;
+  onSave: (id: string, update: LimitsUpdate) => Promise<string | null>;
 }) {
   const [hourly, setHourly] = useState(String(account.hourlyDmLimit));
   const [dailyEnabled, setDailyEnabled] = useState(account.dailyDmLimit !== null);
   const [daily, setDaily] = useState(
     account.dailyDmLimit !== null ? String(account.dailyDmLimit) : ""
+  );
+  const [delayMin, setDelayMin] = useState(String(account.replyDelayMinSeconds));
+  const [delayMax, setDelayMax] = useState(String(account.replyDelayMaxSeconds));
+  const [latePercent, setLatePercent] = useState(String(account.lateReplyPercent));
+  const [lateMin, setLateMin] = useState(String(account.lateReplyMinSeconds / 60));
+  const [lateMax, setLateMax] = useState(String(account.lateReplyMaxSeconds / 60));
+  const [publicLimit, setPublicLimit] = useState(
+    account.publicReplyHourlyLimit !== null
+      ? String(account.publicReplyHourlyLimit)
+      : ""
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,7 +152,14 @@ function AccountLimitCard({
 
   const dirty =
     Number(hourly) !== account.hourlyDmLimit ||
-    (dailyEnabled ? Number(daily) : null) !== account.dailyDmLimit;
+    (dailyEnabled ? Number(daily) : null) !== account.dailyDmLimit ||
+    Number(delayMin) !== account.replyDelayMinSeconds ||
+    Number(delayMax) !== account.replyDelayMaxSeconds ||
+    Number(latePercent) !== account.lateReplyPercent ||
+    Math.round(Number(lateMin) * 60) !== account.lateReplyMinSeconds ||
+    Math.round(Number(lateMax) * 60) !== account.lateReplyMaxSeconds ||
+    (publicLimit.trim() === "" ? null : Number(publicLimit)) !==
+      account.publicReplyHourlyLimit;
 
   async function handleSave() {
     setSaving(true);
@@ -133,13 +167,37 @@ function AccountLimitCard({
     setSaved(false);
     const hourlyNum = Math.min(metaHourlyCap, Math.max(1, Math.round(Number(hourly) || 0)));
     const dailyNum = dailyEnabled ? Math.max(1, Math.round(Number(daily) || 0)) : null;
-    const result = await onSave(account.id, hourlyNum, dailyNum);
+    const minNum = Math.max(0, Math.round(Number(delayMin) || 0));
+    const maxNum = Math.max(minNum, Math.round(Number(delayMax) || 0));
+    const percentNum = Math.min(100, Math.max(0, Math.round(Number(latePercent) || 0)));
+    const lateMinNum = Math.max(0, Math.round((Number(lateMin) || 0) * 60));
+    const lateMaxNum = Math.max(lateMinNum, Math.round((Number(lateMax) || 0) * 60));
+    const publicNum =
+      publicLimit.trim() === ""
+        ? null
+        : Math.max(0, Math.round(Number(publicLimit) || 0));
+    const result = await onSave(account.id, {
+      hourlyDmLimit: hourlyNum,
+      dailyDmLimit: dailyNum,
+      replyDelayMinSeconds: minNum,
+      replyDelayMaxSeconds: maxNum,
+      lateReplyPercent: percentNum,
+      lateReplyMinSeconds: lateMinNum,
+      lateReplyMaxSeconds: lateMaxNum,
+      publicReplyHourlyLimit: publicNum,
+    });
     setSaving(false);
     if (result) {
       setError(result);
     } else {
       setHourly(String(hourlyNum));
       setDaily(dailyNum !== null ? String(dailyNum) : "");
+      setDelayMin(String(minNum));
+      setDelayMax(String(maxNum));
+      setLatePercent(String(percentNum));
+      setLateMin(String(lateMinNum / 60));
+      setLateMax(String(lateMaxNum / 60));
+      setPublicLimit(publicNum !== null ? String(publicNum) : "");
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     }
@@ -189,6 +247,38 @@ function AccountLimitCard({
           7-day sent volume
         </p>
         <Sparkline trend={account.trend} />
+      </div>
+
+      <div className="border-t border-border pt-4 grid gap-4 sm:grid-cols-3">
+        {(
+          [
+            ["Wait at least (seconds)", delayMin, setDelayMin, "0"],
+            ["Wait at most (seconds)", delayMax, setDelayMax, "0"],
+            ["Public replies per hour", publicLimit, setPublicLimit, "No cap"],
+            ["Answered late (% of comments)", latePercent, setLatePercent, "0"],
+            ["Late: at least (minutes)", lateMin, setLateMin, "0"],
+            ["Late: at most (minutes)", lateMax, setLateMax, "0"],
+          ] as const
+        ).map(([label, value, setValue, placeholder]) => (
+          <label key={label} className="flex flex-col gap-1.5 text-sm">
+            <span className="text-xs font-medium text-foreground">{label}</span>
+            <input
+              type="number"
+              min={0}
+              value={value}
+              placeholder={placeholder}
+              disabled={!canManage}
+              onChange={(e) => setValue(e.target.value)}
+              className="rounded border border-border bg-surface px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-accent/40 disabled:opacity-50 disabled:placeholder:text-muted"
+            />
+          </label>
+        ))}
+        <p className="text-xs text-muted sm:col-span-3">
+          Each comment is answered after a random wait between the two (public
+          reply, then the DM a few seconds later). Late ones open with the
+          campaign&apos;s &quot;sorry for the wait&quot; messages. Button taps are always
+          answered right away. Past the public cap, people still get their DM.
+        </p>
       </div>
 
       <div className="border-t border-border pt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
@@ -261,13 +351,12 @@ export default function SendingLimitsPage() {
 
   async function handleSave(
     instagramAccountId: string,
-    hourlyDmLimit: number,
-    dailyDmLimit: number | null
+    update: LimitsUpdate
   ): Promise<string | null> {
     const res = await fetch("/api/instagram/accounts/limits", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ instagramAccountId, hourlyDmLimit, dailyDmLimit }),
+      body: JSON.stringify({ instagramAccountId, ...update }),
     });
     const payload = await res.json();
     if (!payload.success) return payload.error ?? "Could not save";

@@ -30,7 +30,6 @@ interface Campaign {
   openingDmButtonLabel: string | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
-  publicReplyMessages: string[];
   requireFollow: boolean;
   followPromptMessage: string | null;
   followPromptButtonLabel: string | null;

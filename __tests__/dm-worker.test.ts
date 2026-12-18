@@ -15,6 +15,7 @@ const {
   mockReleaseDMSlot,
   mockReserveDailyDMSlot,
   mockReleaseDailyDMSlot,
+  mockReservePublicReplySlot,
   mockQueueAdd,
   mockReserveWorkspaceDMSend,
   mockReleaseWorkspaceDMReservation,
@@ -25,6 +26,7 @@ const {
     automation: {
       findMany: vi.fn(),
       findFirst: vi.fn(),
+      findUnique: vi.fn(),
     },
     dmLog: {
       findUnique: vi.fn(),
@@ -54,6 +56,7 @@ const {
   mockReleaseDMSlot: vi.fn(),
   mockReserveDailyDMSlot: vi.fn(),
   mockReleaseDailyDMSlot: vi.fn(),
+  mockReservePublicReplySlot: vi.fn(),
   mockQueueAdd: vi.fn(),
   mockReserveWorkspaceDMSend: vi.fn(),
   mockReleaseWorkspaceDMReservation: vi.fn(),
@@ -106,6 +109,7 @@ vi.mock("@/lib/utils/rate-limiter", () => ({
   releaseDMSlot: mockReleaseDMSlot,
   reserveDailyDMSlot: mockReserveDailyDMSlot,
   releaseDailyDMSlot: mockReleaseDailyDMSlot,
+  reservePublicReplySlot: mockReservePublicReplySlot,
 }));
 
 vi.mock("@/lib/billing/usage", () => ({
@@ -143,10 +147,11 @@ vi.mock("bullmq", () => {
   };
 });
 
-import { MetaApiError, RateLimitError } from "@/lib/meta/client";
+import { MetaApiError, RateLimitError, sendCommentReply } from "@/lib/meta/client";
 import { createDMWorker, delayedBlockTimeout } from "../lib/queue/dm-worker";
 import { getRedisConnection } from "@/lib/queue/client";
 import { hashRecipientId } from "@/lib/tracking/server";
+import { VARIANT_LISTS } from "@/lib/campaigns/variants";
 
 const usagePeriodStart = new Date("2026-05-01T00:00:00.000Z");
 
@@ -235,6 +240,15 @@ beforeEach(() => {
 
   mockPrisma.automation.findMany.mockResolvedValue([mockAutomation]);
   mockPrisma.automation.findFirst.mockResolvedValue(null);
+  // The rotating messages are loaded on their own: serve them from whichever
+  // campaign the test set up.
+  mockPrisma.automation.findUnique.mockImplementation(
+    async () =>
+      (await mockPrisma.automation.findFirst()) ??
+      (await mockPrisma.automation.findMany())?.[0] ??
+      null
+  );
+  mockReservePublicReplySlot.mockResolvedValue(true);
   mockPrisma.dmLog.findUnique.mockResolvedValue(null);
   mockPrisma.dmLog.create.mockResolvedValue({});
   // Two different lookups share findFirst: the cross-campaign private-reply
@@ -369,6 +383,7 @@ describe("DM Worker — Full Pipeline", () => {
         },
       },
       orderBy: { createdAt: "asc" },
+      omit: VARIANT_LISTS,
     });
     expect(mockMatchKeywords).toHaveBeenCalledWith(
       "I want the LINK!",
@@ -1974,5 +1989,143 @@ describe("delayedBlockTimeout", () => {
 
   it("never waits less than BullMQ's minimum block timeout", () => {
     expect(delayedBlockTimeout(now + 1, now, 0.001, 300)).toBe(0.001);
+  });
+});
+
+describe("DM Worker — varied, paced replies", () => {
+  const campaign = {
+    ...mockAutomation,
+    openingDmEnabled: true,
+    openingDmMessage: "base opening",
+    openingDmButtonLabel: "get the link",
+    publicReplyEnabled: true,
+    publicReplyMessage: "p1",
+    publicReplyMessages: ["p1", "p2", "p3", "p4"],
+    openingDmMessages: ["o1", "o2", "o3"],
+    lateOpeningDmMessages: ["sorry for the wait 1", "sorry for the wait 2"],
+    followPromptMessages: ["f1", "f2"],
+    dmIntroMessages: ["here it is", "as promised"],
+  };
+  const publicTexts = () =>
+    vi.mocked(sendCommentReply).mock.calls.map((c) => c[2] as string);
+  const openings = () =>
+    mockSendPrivateReplyWithButton.mock.calls.map((c) => c[3] as string);
+
+  // One counter per Redis key, like the real thing.
+  function countingRedis() {
+    const counts = new Map<string, number>();
+    vi.mocked(getRedisConnection).mockReturnValue({
+      incr: async (key: string) => {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return counts.get(key);
+      },
+      expire: async () => 1,
+    } as never);
+  }
+
+  beforeEach(() => {
+    vi.mocked(sendCommentReply).mockReset();
+    countingRedis();
+    mockPrisma.automation.findMany.mockResolvedValue([campaign]);
+  });
+
+  it("uses every wording once before any comes back, for both messages", async () => {
+    const process = getProcessor();
+    for (let i = 0; i < 12; i++)
+      await process(createMockJob({ ...mockJobData, commentId: `c${i}` }));
+
+    expect(new Set(publicTexts().slice(0, 4)).size).toBe(4);
+    expect(new Set(openings().slice(0, 3)).size).toBe(3);
+    for (const sent of [publicTexts(), openings()]) {
+      expect(sent).toHaveLength(12);
+      for (let i = 1; i < sent.length; i++) expect(sent[i]).not.toBe(sent[i - 1]);
+    }
+    expect(openings()).not.toContain("base opening");
+  });
+
+  it("apologises for the wait only when the answer really is late", async () => {
+    const process = getProcessor();
+    await process(
+      createMockJob({ ...mockJobData, receivedAt: Date.now() - 20 * 60_000 })
+    );
+    await process(
+      createMockJob({ ...mockJobData, commentId: "c2", receivedAt: Date.now() - 60_000 })
+    );
+    expect(openings()[0]).toMatch(/^sorry for the wait/);
+    expect(openings()[1]).toMatch(/^o/);
+  });
+
+  it("keeps sending the DM when the public reply cap is used up", async () => {
+    mockReservePublicReplySlot.mockResolvedValue(false);
+    await getProcessor()(createMockJob());
+    expect(sendCommentReply).not.toHaveBeenCalled();
+    expect(mockSendPrivateReplyWithButton).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { publicReplySkipped: true } })
+    );
+  });
+
+  it("does not come back later for a public reply it skipped", async () => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue({
+      status: "SENT",
+      publicReplySkipped: true,
+      publicReplySentAt: null,
+    });
+    await getProcessor()(createMockJob());
+    expect(sendCommentReply).not.toHaveBeenCalled();
+    expect(mockSendPrivateReplyWithButton).not.toHaveBeenCalled();
+  });
+
+  it("leaves a pause between the public reply and the DM on paced accounts", async () => {
+    vi.useFakeTimers();
+    try {
+      mockPrisma.automation.findMany.mockResolvedValue([
+        {
+          ...campaign,
+          instagramAccount: {
+            ...campaign.instagramAccount,
+            replyDelayMinSeconds: 30,
+            replyDelayMaxSeconds: 180,
+          },
+        },
+      ]);
+      const running = getProcessor()(createMockJob());
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(sendCommentReply).toHaveBeenCalledTimes(1);
+      expect(mockSendPrivateReplyWithButton).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await running;
+      expect(mockSendPrivateReplyWithButton).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("puts a rotating first line in front of the DM with the link, content intact", async () => {
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...campaign,
+      dmMessage: "https://example.com\nstep 1",
+    });
+    await getProcessor()(createMockPostbackJob());
+    const text = mockSendDirectMessage.mock.calls[0][3] as string;
+    expect(text).toMatch(/^(here it is|as promised)\nhttps:\/\/example\.com\nstep 1$/);
+  });
+
+  it("drops the first line rather than overflow Instagram's message limit", async () => {
+    const dmMessage = "x".repeat(995);
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...campaign, dmMessage });
+    await getProcessor()(createMockPostbackJob());
+    expect(mockSendDirectMessage.mock.calls[0][3]).toBe(dmMessage);
+  });
+
+  it("still answers when the counter is unreachable", async () => {
+    vi.mocked(getRedisConnection).mockReturnValue({
+      incr: async () => {
+        throw new Error("redis down");
+      },
+    } as never);
+    await getProcessor()(createMockJob());
+    expect(campaign.publicReplyMessages).toContain(publicTexts()[0]);
+    expect(campaign.openingDmMessages).toContain(openings()[0]);
   });
 });

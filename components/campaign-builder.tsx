@@ -12,6 +12,7 @@
  * follow / email / follow-up steps arrive in later turns.
  */
 
+import { MAX_MESSAGE_VARIANTS } from "@/lib/campaigns/variants";
 import { useI18n } from "@/lib/i18n/provider";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -54,7 +55,11 @@ interface LoadedCampaign {
   followUpDelayMinutes: number | null;
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
-  publicReplyMessages: string[];
+  publicReplyMessages?: string[];
+  openingDmMessages?: string[];
+  lateOpeningDmMessages?: string[];
+  followPromptMessages?: string[];
+  dmIntroMessages?: string[];
   isActive: boolean;
   instagramAccountId: string;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
@@ -63,6 +68,45 @@ interface LoadedCampaign {
 interface CampaignBuilderProps {
   mode: "new" | "edit";
   campaignId?: string;
+}
+
+const toLines = (list?: string[]) =>
+  (list ?? []).map((m) => m.replace(/\s*\n\s*/g, " ")).join("\n");
+const fromLines = (text: string) =>
+  text.split("\n").map((m) => m.trim()).filter(Boolean);
+
+/** A message with many wordings: one per line. */
+function VariantBox({
+  value,
+  onChange,
+  placeholder,
+  hint,
+  rows = 3,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  hint: string;
+  rows?: number;
+}) {
+  const count = fromLines(value).length;
+  return (
+    <div className="space-y-1">
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        rows={rows}
+        className="w-full resize-y rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+      />
+      <p className="flex justify-between gap-3 text-xs text-muted">
+        <span>{hint}</span>
+        <span className={count > MAX_MESSAGE_VARIANTS ? "text-error" : ""}>
+          {count}/{MAX_MESSAGE_VARIANTS}
+        </span>
+      </p>
+    </div>
+  );
 }
 
 function Section({
@@ -171,7 +215,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
 
   const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
-  const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
+  // Rotating messages are edited as text, one wording per line.
+  const [publicReplyText, setPublicReplyText] = useState("");
+  const [openingDmText, setOpeningDmText] = useState("");
+  const [lateOpeningText, setLateOpeningText] = useState("");
+  const [followPromptText, setFollowPromptText] = useState("");
+  const [dmIntroText, setDmIntroText] = useState("");
 
   const [openingDmEnabled, setOpeningDmEnabled] = useState(false);
   const [openingDmMessage, setOpeningDmMessage] = useState("");
@@ -254,7 +303,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   // Prefill when editing.
   useEffect(() => {
     if (mode !== "edit" || !campaignId) return;
-    fetch("/api/automations", { cache: "no-store" })
+    fetch(`/api/automations?id=${campaignId}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((payload) => {
         if (!payload.success) return setNotFound(true);
@@ -283,13 +332,19 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setKeywordText(c.keywords.join(", "));
         setDmTriggerEnabled(c.dmTriggerEnabled ?? false);
         setPublicReplyEnabled(c.publicReplyEnabled);
-        setPublicReplyMessages(
-          c.publicReplyMessages?.length
-            ? c.publicReplyMessages
-            : c.publicReplyMessage
-              ? [c.publicReplyMessage]
-              : [""]
+        setPublicReplyText(
+          toLines(
+            c.publicReplyMessages?.length
+              ? c.publicReplyMessages
+              : c.publicReplyMessage
+                ? [c.publicReplyMessage]
+                : []
+          )
         );
+        setOpeningDmText(toLines(c.openingDmMessages));
+        setLateOpeningText(toLines(c.lateOpeningDmMessages));
+        setFollowPromptText(toLines(c.followPromptMessages));
+        setDmIntroText(toLines(c.dmIntroMessages));
         setOpeningDmEnabled(c.openingDmEnabled);
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
@@ -354,7 +409,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setKeywordText((row.keywords ?? []).join(", "));
     setDmMessage(row.dmMessage ?? "");
     setPublicReplyEnabled(Boolean(row.publicReply));
-    setPublicReplyMessages(row.publicReply ? [row.publicReply] : [""]);
+    setPublicReplyText(toLines(row.publicReply ? [row.publicReply] : []));
+    setOpeningDmText("");
+    setLateOpeningText("");
+    setFollowPromptText("");
+    setDmIntroText("");
     const hasOpening = Boolean(row.openingDmMessage);
     setOpeningDmEnabled(hasOpening);
     setOpeningDmMessage(row.openingDmMessage ?? "");
@@ -445,9 +504,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
       publicReplyEnabled,
-      publicReplyMessages: publicReplyEnabled
-        ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
-        : [],
+      publicReplyMessages: publicReplyEnabled ? fromLines(publicReplyText) : [],
+      openingDmMessages: openingDmEnabled ? fromLines(openingDmText) : [],
+      lateOpeningDmMessages: openingDmEnabled ? fromLines(lateOpeningText) : [],
+      followPromptMessages: requireFollow ? fromLines(followPromptText) : [],
+      dmIntroMessages: fromLines(dmIntroText),
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
@@ -823,49 +884,13 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           </div>
           {publicReplyEnabled && (
             <div className="space-y-2">
-              {publicReplyMessages.map((msg, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <input
-                    value={msg}
-                    onChange={(e) =>
-                      setPublicReplyMessages((prev) =>
-                        prev.map((m, idx) => (idx === i ? e.target.value : m))
-                      )
-                    }
-                    placeholder={t("Sent you a DM! 📩")}
-                    maxLength={1000}
-                    className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                  />
-                  {publicReplyMessages.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPublicReplyMessages((prev) =>
-                          prev.filter((_, idx) => idx !== i)
-                        )
-                      }
-                      className="shrink-0 px-2 text-muted hover:text-error"
-                      aria-label={t("Remove reply")}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-              ))}
-              {publicReplyMessages.length < 10 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPublicReplyMessages((prev) => [...prev, ""])
-                  }
-                  className="text-xs font-medium text-accent hover:underline"
-                >
-                  {t("+ Add another reply")}
-                </button>
-              )}
-              <p className="text-xs text-muted">
-                {t("One is picked at random each time, so replies don't look identical.")}
-              </p>
+              <VariantBox
+                value={publicReplyText}
+                onChange={setPublicReplyText}
+                placeholder={t("Sent you a DM! 📩")}
+                rows={5}
+                hint={t("One per line, up to {max}. Each one is used once before any comes back, never twice in a row.", { max: MAX_MESSAGE_VARIANTS })}
+              />
             </div>
           )}
         </Section>
@@ -895,6 +920,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   placeholder={t("Send me the link")}
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                   maxLength={64}
+                />
+                <VariantBox
+                  value={openingDmText}
+                  onChange={setOpeningDmText}
+                  hint={t("Other wordings, one per line. When filled, they replace the message above and take turns.")}
+                />
+                <VariantBox
+                  value={lateOpeningText}
+                  onChange={setLateOpeningText}
+                  hint={t("Used when the answer goes out late: \"sorry for the wait, here it is, as promised\".")}
                 />
               </div>
             )}
@@ -926,6 +961,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                   maxLength={20}
                 />
+                <VariantBox
+                  value={followPromptText}
+                  onChange={setFollowPromptText}
+                  hint={t("Other wordings, one per line. When filled, they replace the message above and take turns.")}
+                />
                 <p className="text-xs text-muted">
                   {t("We send the link only after they tap the button and Instagram confirms the follow. If it can't be verified, we send it anyway.")}
                 </p>
@@ -937,6 +977,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         <Section title={t("And then, they will get")}>
           <div className="rounded-lg border border-border p-3 space-y-2">
             <span className="text-sm text-foreground">{t("a DM with a link")}</span>
+            <VariantBox
+              value={dmIntroText}
+              onChange={setDmIntroText}
+              hint={t("Optional first lines, one per line. They take turns in front of the message below.")}
+            />
             <textarea
               value={dmMessage}
               onChange={(e) => setDmMessage(e.target.value)}
@@ -1064,7 +1109,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             sampleComment={keywords[0] ?? ""}
             dmTriggerEnabled={dmTriggerEnabled}
             publicReplyEnabled={publicReplyEnabled}
-            publicReplyMessage={publicReplyMessages.find((m) => m.trim()) ?? ""}
+            publicReplyMessage={fromLines(publicReplyText)[0] ?? ""}
             openingDmEnabled={openingDmEnabled}
             openingDmMessage={openingDmMessage}
             openingDmButtonLabel={openingDmButtonLabel}

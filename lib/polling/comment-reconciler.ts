@@ -25,6 +25,7 @@
  * filter on the account to widen results.
  */
 
+import { randomReplyDelayMs, type ReplyPacing } from "@/lib/queue/reply-delay";
 import { campaignPostIds } from "@/lib/campaigns/posts";
 import { MAX_COMMENT_SEND_ATTEMPTS } from "@/lib/queue/comment-delivery";
 import { hasLegacyUnconfirmedDelivery } from "@/lib/instagram/delivery-errors";
@@ -81,6 +82,11 @@ const AUTOMATION_SELECT = {
       provider: true,
       workspaceId: true,
       zernioAccountId: true,
+      replyDelayMinSeconds: true,
+      replyDelayMaxSeconds: true,
+      lateReplyPercent: true,
+      lateReplyMinSeconds: true,
+      lateReplyMaxSeconds: true,
     },
   },
 } as const;
@@ -190,7 +196,7 @@ async function sweepCampaign({
       provider: "META" | "ZERNIO";
       workspaceId: string;
       zernioAccountId: string | null;
-    };
+    } & ReplyPacing;
   };
   sinceMs: number;
   maxNew: number;
@@ -307,7 +313,7 @@ async function sweepCampaign({
       select: {
         commentId: true, status: true, attempts: true, errorMessage: true,
         dmDeliveryUnconfirmed: true, publicReplySentAt: true,
-        publicReplyDeliveryUnconfirmed: true,
+        publicReplyDeliveryUnconfirmed: true, publicReplySkipped: true,
       },
     });
     const handledSet = new Set(logs.filter((log) => {
@@ -315,7 +321,8 @@ async function sweepCampaign({
         log.dmDeliveryUnconfirmed || log.attempts >= MAX_COMMENT_SEND_ATTEMPTS ||
         (log.status === "FAILED" && hasLegacyUnconfirmedDelivery(log.errorMessage));
       const replyStopped = !automation.publicReplyEnabled ||
-        log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed;
+        log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed ||
+        log.publicReplySkipped;
       return dmStopped && replyStopped;
     }).map((log) => log.commentId));
 
@@ -326,6 +333,7 @@ async function sweepCampaign({
       .slice(0, maxNew);
 
     for (const c of fresh) {
+      const delay = randomReplyDelayMs(account);
       // No deterministic jobId here: a retained completed/failed job from an
       // earlier sweep would otherwise be treated as a duplicate and silently
       // drop this add, so the comment would never be retried. Dedup is handled
@@ -345,7 +353,9 @@ async function sweepCampaign({
         // minutes and never deliver it.
         originalMediaId: originalOf.get(mediaId),
         source: "POLLING",
-      });
+        // A caught-up comment is as late as its own timestamp says.
+        receivedAt: Date.parse(c.timestamp) || undefined,
+      }, ...(delay > 0 ? [{ delay }] : []));
       stat.enqueued += 1;
     }
   }

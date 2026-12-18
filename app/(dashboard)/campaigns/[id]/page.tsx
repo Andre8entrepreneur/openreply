@@ -76,7 +76,7 @@ export default function CampaignDetailPage() {
   const [sweepNote, setSweepNote] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/automations", { cache: "no-store" })
+    fetch(`/api/automations?id=${id}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((payload) => {
         if (!payload.success) return setNotFound(true);
@@ -273,9 +273,16 @@ export default function CampaignDetailPage() {
           {publicReplies.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs text-muted">{t("Public reply under the post")}</p>
-              {publicReplies.map((m, i) => (
+              {publicReplies.slice(0, 5).map((m, i) => (
                 <FieldBox key={i}>{m}</FieldBox>
               ))}
+              {publicReplies.length > 5 && (
+                <p className="text-xs text-muted">
+                  {t("and {count} other wordings", {
+                    count: publicReplies.length - 5,
+                  })}
+                </p>
+              )}
             </div>
           )}
         </Summary>

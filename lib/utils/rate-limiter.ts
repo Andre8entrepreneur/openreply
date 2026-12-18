@@ -360,6 +360,40 @@ export async function getCurrentDailyDMCount(
   return count ? parseInt(count, 10) : 0;
 }
 
+const PUBLIC_REPLY_SLICES = 6; // ten-minute slices of a clock hour
+const PUBLIC_REPLY_SLICE_MS = 3_600_000 / PUBLIC_REPLY_SLICES;
+
+/**
+ * Take one of the account's public comment replies for this hour, or return
+ * false when they are used up.
+ *
+ * The hourly allowance is dealt out in ten-minute slices (30/hour = 5 every ten
+ * minutes). With one hourly bucket, a busy post would use all of it in the
+ * first minutes and then go silent until the next hour.
+ */
+export async function reservePublicReplySlot(
+  instagramAccountId: string,
+  hourlyMax: number | null | undefined,
+  now: number = Date.now()
+): Promise<boolean> {
+  if (hourlyMax === null || hourlyMax === undefined) return true;
+
+  const slice = Math.floor(now / PUBLIC_REPLY_SLICE_MS);
+  const inHour = slice % PUBLIC_REPLY_SLICES;
+  // Cumulative rounding, so the six slices always add up to exactly hourlyMax.
+  const allowance =
+    Math.floor((hourlyMax * (inHour + 1)) / PUBLIC_REPLY_SLICES) -
+    Math.floor((hourlyMax * inHour) / PUBLIC_REPLY_SLICES);
+  if (allowance <= 0) return false;
+
+  const client = getRedis();
+  const key = `rate:public:${instagramAccountId}:${slice}`;
+  const count = await client.incr(key);
+  if (count === 1)
+    await client.expire(key, (2 * PUBLIC_REPLY_SLICE_MS) / 1000);
+  return count <= allowance;
+}
+
 // Export constants for use in tests
 export {
   RATE_LIMIT_MAX,

@@ -10,6 +10,8 @@ import {
   RATE_LIMIT_MAX,
 } from "@/lib/utils/rate-limiter";
 
+import { MAX_REPLY_DELAY_SECONDS } from "@/lib/queue/reply-delay";
+
 export const runtime = "nodejs";
 
 /**
@@ -38,6 +40,12 @@ export async function GET() {
       provider: true,
       hourlyDmLimit: true,
       dailyDmLimit: true,
+      replyDelayMinSeconds: true,
+      replyDelayMaxSeconds: true,
+      lateReplyPercent: true,
+      lateReplyMinSeconds: true,
+      lateReplyMaxSeconds: true,
+      publicReplyHourlyLimit: true,
     },
   });
 
@@ -88,6 +96,12 @@ export async function GET() {
         provider: account.provider,
         hourlyDmLimit: account.hourlyDmLimit,
         dailyDmLimit: account.dailyDmLimit,
+        replyDelayMinSeconds: account.replyDelayMinSeconds,
+        replyDelayMaxSeconds: account.replyDelayMaxSeconds,
+        lateReplyPercent: account.lateReplyPercent,
+        lateReplyMinSeconds: account.lateReplyMinSeconds,
+        lateReplyMaxSeconds: account.lateReplyMaxSeconds,
+        publicReplyHourlyLimit: account.publicReplyHourlyLimit,
         hourlyUsed,
         dailyUsed,
         trend: trendByDay.map((day) => ({
@@ -161,9 +175,63 @@ export async function PATCH(request: NextRequest) {
     }
   }
 
+  // Pacing of comment answers. Left unchanged when the request omits them, so a
+  // client that only knows the two DM caps cannot reset them by accident.
+  const pacing: {
+    replyDelayMinSeconds?: number;
+    replyDelayMaxSeconds?: number;
+    lateReplyPercent?: number;
+    lateReplyMinSeconds?: number;
+    lateReplyMaxSeconds?: number;
+    publicReplyHourlyLimit?: number | null;
+  } = {};
+  if (
+    body.replyDelayMinSeconds !== undefined ||
+    body.replyDelayMaxSeconds !== undefined
+  ) {
+    const min = clampInt(body.replyDelayMinSeconds, 0, MAX_REPLY_DELAY_SECONDS);
+    const max = clampInt(body.replyDelayMaxSeconds, 0, MAX_REPLY_DELAY_SECONDS);
+    if (min === null || max === null || min > max) {
+      return NextResponse.json(
+        { success: false, error: "The reply delay needs a minimum and a maximum in seconds, smallest first" },
+        { status: 400 }
+      );
+    }
+    pacing.replyDelayMinSeconds = min;
+    pacing.replyDelayMaxSeconds = max;
+  }
+  if (body.lateReplyPercent !== undefined) {
+    const percent = clampInt(body.lateReplyPercent, 0, 100);
+    const min = clampInt(body.lateReplyMinSeconds ?? 0, 0, MAX_REPLY_DELAY_SECONDS);
+    const max = clampInt(body.lateReplyMaxSeconds ?? 0, 0, MAX_REPLY_DELAY_SECONDS);
+    if (percent === null || min === null || max === null || min > max) {
+      return NextResponse.json(
+        { success: false, error: "Late answers need a percentage, then a minimum and a maximum in seconds" },
+        { status: 400 }
+      );
+    }
+    pacing.lateReplyPercent = percent;
+    pacing.lateReplyMinSeconds = min;
+    pacing.lateReplyMaxSeconds = max;
+  }
+  if (body.publicReplyHourlyLimit !== undefined) {
+    if (body.publicReplyHourlyLimit === null || body.publicReplyHourlyLimit === "") {
+      pacing.publicReplyHourlyLimit = null;
+    } else {
+      const limit = clampInt(body.publicReplyHourlyLimit, 0, RATE_LIMIT_MAX);
+      if (limit === null) {
+        return NextResponse.json(
+          { success: false, error: "publicReplyHourlyLimit must be a number, or empty for no cap" },
+          { status: 400 }
+        );
+      }
+      pacing.publicReplyHourlyLimit = limit;
+    }
+  }
+
   const { count } = await prisma.instagramAccount.updateMany({
     where: { id: instagramAccountId, workspaceId: context.workspaceId },
-    data: { hourlyDmLimit, dailyDmLimit },
+    data: { hourlyDmLimit, dailyDmLimit, ...pacing },
   });
 
   if (count === 0) {
@@ -175,6 +243,6 @@ export async function PATCH(request: NextRequest) {
 
   return NextResponse.json({
     success: true,
-    data: { instagramAccountId, hourlyDmLimit, dailyDmLimit },
+    data: { instagramAccountId, hourlyDmLimit, dailyDmLimit, ...pacing },
   });
 }

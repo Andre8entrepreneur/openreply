@@ -149,6 +149,18 @@ model InstagramAccount {
   /// window. Null means no daily cap — only the hourly bucket applies, which
   /// matches behavior before this field existed.
   dailyDmLimit  Int?
+  /// Wait a random time between these two bounds before answering a comment
+  /// (public reply and DM together). 0/0 answers right away. Button taps are
+  /// never delayed: the person is waiting in the chat.
+  replyDelayMinSeconds   Int  @default(0)
+  replyDelayMaxSeconds   Int  @default(0)
+  /// Share of comments (0-100) answered much later, between these two bounds.
+  lateReplyPercent       Int  @default(0)
+  lateReplyMinSeconds    Int  @default(0)
+  lateReplyMaxSeconds    Int  @default(0)
+  /// Most public comment replies per clock hour, spread over the hour. Past it
+  /// the comment still gets its DM, just no public reply. Null means no cap.
+  publicReplyHourlyLimit Int?
   /// Master on/off for this account's automations. While false, the webhook
   /// handler drops this account's comments, DMs and button taps before they
   /// are stored or queued, so a paused account costs no Redis commands.
@@ -209,13 +221,24 @@ model Automation {
   // postId / matchAnyPost do not apply to it.
   dmTriggerEnabled Boolean @default(false)
   dmMessage      String
+  /// Opening lines rotated in front of dmMessage, so the DM with the link does
+  /// not start the same way every time while its content stays exact.
+  dmIntroMessages String[] @default([])
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?
   openingDmButtonLabel String?
+  /// Wordings the opening DM rotates through. Empty: openingDmMessage is sent
+  /// every time. See lib/queue/message-variants.ts for how one is chosen.
+  openingDmMessages    String[] @default([])
+  /// Used instead when the answer goes out late (lib/queue/reply-delay.ts):
+  /// "sorry for the wait, here is the guide, as promised".
+  lateOpeningDmMessages String[] @default([])
   linkButtonLabel      String?
   requireFollow           Boolean @default(false)
   followPromptMessage     String?
   followPromptButtonLabel String?
+  /// Same idea as openingDmMessages, for the follow prompt.
+  followPromptMessages    String[] @default([])
   followUpEnabled Boolean @default(false)
   followUpMessage String?
   // Minutes to wait after the link is delivered before sending the follow-up.
@@ -275,6 +298,9 @@ model DmLog {
   dmDeliveryUnconfirmed Boolean @default(false)
   publicReplyDeliveryUnconfirmed Boolean @default(false)
   publicReplySentAt DateTime?
+  /// The account's publicReplyHourlyLimit was used up when this comment came.
+  /// Final: the public reply is not retried later.
+  publicReplySkipped Boolean @default(false)
   publicReplyError  String?
 
   createdAt DateTime @default(now())
