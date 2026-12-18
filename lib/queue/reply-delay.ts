@@ -8,7 +8,12 @@ export const MAX_REPLY_DELAY_SECONDS = 6 * 3600;
  */
 export const LATE_AFTER_MS = 8 * 60 * 1000;
 
+/** A tap is answered within a minute at most: the person is waiting for it. */
+export const MAX_TAP_DELAY_SECONDS = 60;
+
 export interface ReplyPacing {
+  tapDelayMinSeconds?: number | null;
+  tapDelayMaxSeconds?: number | null;
   replyDelayMinSeconds?: number | null;
   replyDelayMaxSeconds?: number | null;
   lateReplyPercent?: number | null;
@@ -35,6 +40,11 @@ export function randomReplyDelayMs(account: ReplyPacing): number {
   if (latePercent > 0 && Math.random() * 100 < latePercent)
     return between(account.lateReplyMinSeconds, account.lateReplyMaxSeconds);
   return between(account.replyDelayMinSeconds, account.replyDelayMaxSeconds);
+}
+
+/** How long to wait before answering a tap on a DM button, in milliseconds. */
+export function randomTapDelayMs(account: ReplyPacing): number {
+  return between(account.tapDelayMinSeconds, account.tapDelayMaxSeconds);
 }
 
 /**

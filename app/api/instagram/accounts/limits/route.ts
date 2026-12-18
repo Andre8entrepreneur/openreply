@@ -10,7 +10,7 @@ import {
   RATE_LIMIT_MAX,
 } from "@/lib/utils/rate-limiter";
 
-import { MAX_REPLY_DELAY_SECONDS } from "@/lib/queue/reply-delay";
+import { MAX_REPLY_DELAY_SECONDS, MAX_TAP_DELAY_SECONDS } from "@/lib/queue/reply-delay";
 
 export const runtime = "nodejs";
 
@@ -42,6 +42,8 @@ export async function GET() {
       dailyDmLimit: true,
       replyDelayMinSeconds: true,
       replyDelayMaxSeconds: true,
+      tapDelayMinSeconds: true,
+      tapDelayMaxSeconds: true,
       lateReplyPercent: true,
       lateReplyMinSeconds: true,
       lateReplyMaxSeconds: true,
@@ -98,6 +100,8 @@ export async function GET() {
         dailyDmLimit: account.dailyDmLimit,
         replyDelayMinSeconds: account.replyDelayMinSeconds,
         replyDelayMaxSeconds: account.replyDelayMaxSeconds,
+        tapDelayMinSeconds: account.tapDelayMinSeconds,
+        tapDelayMaxSeconds: account.tapDelayMaxSeconds,
         lateReplyPercent: account.lateReplyPercent,
         lateReplyMinSeconds: account.lateReplyMinSeconds,
         lateReplyMaxSeconds: account.lateReplyMaxSeconds,
@@ -180,6 +184,8 @@ export async function PATCH(request: NextRequest) {
   const pacing: {
     replyDelayMinSeconds?: number;
     replyDelayMaxSeconds?: number;
+    tapDelayMinSeconds?: number;
+    tapDelayMaxSeconds?: number;
     lateReplyPercent?: number;
     lateReplyMinSeconds?: number;
     lateReplyMaxSeconds?: number;
@@ -199,6 +205,21 @@ export async function PATCH(request: NextRequest) {
     }
     pacing.replyDelayMinSeconds = min;
     pacing.replyDelayMaxSeconds = max;
+  }
+  if (
+    body.tapDelayMinSeconds !== undefined ||
+    body.tapDelayMaxSeconds !== undefined
+  ) {
+    const min = clampInt(body.tapDelayMinSeconds, 0, MAX_TAP_DELAY_SECONDS);
+    const max = clampInt(body.tapDelayMaxSeconds, 0, MAX_TAP_DELAY_SECONDS);
+    if (min === null || max === null || min > max) {
+      return NextResponse.json(
+        { success: false, error: "The wait after a tap needs a minimum and a maximum in seconds, smallest first" },
+        { status: 400 }
+      );
+    }
+    pacing.tapDelayMinSeconds = min;
+    pacing.tapDelayMaxSeconds = max;
   }
   if (body.lateReplyPercent !== undefined) {
     const percent = clampInt(body.lateReplyPercent, 0, 100);

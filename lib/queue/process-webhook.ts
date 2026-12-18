@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/db/client';
 import { getDMQueue, MESSAGE_JOB_NAME, POSTBACK_JOB_NAME } from '@/lib/queue/client';
-import { randomReplyDelayMs } from '@/lib/queue/reply-delay';
+import { randomReplyDelayMs, randomTapDelayMs } from '@/lib/queue/reply-delay';
 import { parseCommentEvents, parseMessageEvents, parsePostbackEvents, parseReadEvents } from '@/lib/meta/webhook';
 import { Prisma, type InstagramProvider } from '@/app/generated/prisma/client';
 
@@ -13,7 +13,7 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
   if (incoming.object !== 'instagram' || !Array.isArray(incoming.entry)) return;
   const accounts = await prisma.instagramAccount.findMany({
     where: { instagramId: { in: incoming.entry.map(e => e.id) }, provider, automationEnabled: true, ...(workspaceId ? { workspaceId } : {}) },
-    select: { id: true, instagramId: true, workspaceId: true, replyDelayMinSeconds: true, replyDelayMaxSeconds: true, lateReplyPercent: true, lateReplyMinSeconds: true, lateReplyMaxSeconds: true },
+    select: { id: true, instagramId: true, workspaceId: true, replyDelayMinSeconds: true, replyDelayMaxSeconds: true, tapDelayMinSeconds: true, tapDelayMaxSeconds: true, lateReplyPercent: true, lateReplyMinSeconds: true, lateReplyMaxSeconds: true },
   });
   const accountMap = new Map(accounts.map(a => [a.instagramId, a]));
   const allowed = new Set(accountMap.keys());
@@ -76,6 +76,7 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
     );
 
     for (const event of postbackEvents) {
+      const tapDelay = randomTapDelayMs(accountMap.get(event.instagramAccountId) ?? {});
       await queue.add(
         POSTBACK_JOB_NAME,
         {
@@ -91,6 +92,7 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
           jobId: `postback_${event.instagramAccountId}_${event.userId}_${(
             event.mid ?? event.payload
           ).replace(/:/g, "_")}`,
+          ...(tapDelay > 0 ? { delay: tapDelay } : {}),
         }
       );
     }

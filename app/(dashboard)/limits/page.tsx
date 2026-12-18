@@ -28,6 +28,8 @@ interface AccountLimits {
   dailyDmLimit: number | null;
   replyDelayMinSeconds: number;
   replyDelayMaxSeconds: number;
+  tapDelayMinSeconds: number;
+  tapDelayMaxSeconds: number;
   lateReplyPercent: number;
   lateReplyMinSeconds: number;
   lateReplyMaxSeconds: number;
@@ -42,6 +44,8 @@ interface LimitsUpdate {
   dailyDmLimit: number | null;
   replyDelayMinSeconds: number;
   replyDelayMaxSeconds: number;
+  tapDelayMinSeconds: number;
+  tapDelayMaxSeconds: number;
   lateReplyPercent: number;
   lateReplyMinSeconds: number;
   lateReplyMaxSeconds: number;
@@ -138,6 +142,8 @@ function AccountLimitCard({
   );
   const [delayMin, setDelayMin] = useState(String(account.replyDelayMinSeconds));
   const [delayMax, setDelayMax] = useState(String(account.replyDelayMaxSeconds));
+  const [tapMin, setTapMin] = useState(String(account.tapDelayMinSeconds));
+  const [tapMax, setTapMax] = useState(String(account.tapDelayMaxSeconds));
   const [latePercent, setLatePercent] = useState(String(account.lateReplyPercent));
   const [lateMin, setLateMin] = useState(String(account.lateReplyMinSeconds / 60));
   const [lateMax, setLateMax] = useState(String(account.lateReplyMaxSeconds / 60));
@@ -155,6 +161,8 @@ function AccountLimitCard({
     (dailyEnabled ? Number(daily) : null) !== account.dailyDmLimit ||
     Number(delayMin) !== account.replyDelayMinSeconds ||
     Number(delayMax) !== account.replyDelayMaxSeconds ||
+    Number(tapMin) !== account.tapDelayMinSeconds ||
+    Number(tapMax) !== account.tapDelayMaxSeconds ||
     Number(latePercent) !== account.lateReplyPercent ||
     Math.round(Number(lateMin) * 60) !== account.lateReplyMinSeconds ||
     Math.round(Number(lateMax) * 60) !== account.lateReplyMaxSeconds ||
@@ -169,6 +177,8 @@ function AccountLimitCard({
     const dailyNum = dailyEnabled ? Math.max(1, Math.round(Number(daily) || 0)) : null;
     const minNum = Math.max(0, Math.round(Number(delayMin) || 0));
     const maxNum = Math.max(minNum, Math.round(Number(delayMax) || 0));
+    const tapMinNum = Math.min(60, Math.max(0, Math.round(Number(tapMin) || 0)));
+    const tapMaxNum = Math.min(60, Math.max(tapMinNum, Math.round(Number(tapMax) || 0)));
     const percentNum = Math.min(100, Math.max(0, Math.round(Number(latePercent) || 0)));
     const lateMinNum = Math.max(0, Math.round((Number(lateMin) || 0) * 60));
     const lateMaxNum = Math.max(lateMinNum, Math.round((Number(lateMax) || 0) * 60));
@@ -181,6 +191,8 @@ function AccountLimitCard({
       dailyDmLimit: dailyNum,
       replyDelayMinSeconds: minNum,
       replyDelayMaxSeconds: maxNum,
+      tapDelayMinSeconds: tapMinNum,
+      tapDelayMaxSeconds: tapMaxNum,
       lateReplyPercent: percentNum,
       lateReplyMinSeconds: lateMinNum,
       lateReplyMaxSeconds: lateMaxNum,
@@ -194,6 +206,8 @@ function AccountLimitCard({
       setDaily(dailyNum !== null ? String(dailyNum) : "");
       setDelayMin(String(minNum));
       setDelayMax(String(maxNum));
+      setTapMin(String(tapMinNum));
+      setTapMax(String(tapMaxNum));
       setLatePercent(String(percentNum));
       setLateMin(String(lateMinNum / 60));
       setLateMax(String(lateMaxNum / 60));
@@ -258,6 +272,8 @@ function AccountLimitCard({
             ["Answered late (% of comments)", latePercent, setLatePercent, "0"],
             ["Late: at least (minutes)", lateMin, setLateMin, "0"],
             ["Late: at most (minutes)", lateMax, setLateMax, "0"],
+            ["After a button tap: at least (seconds)", tapMin, setTapMin, "0"],
+            ["After a button tap: at most (seconds)", tapMax, setTapMax, "0"],
           ] as const
         ).map(([label, value, setValue, placeholder]) => (
           <label key={label} className="flex flex-col gap-1.5 text-sm">
@@ -276,8 +292,9 @@ function AccountLimitCard({
         <p className="text-xs text-muted sm:col-span-3">
           Each comment is answered after a random wait between the two (public
           reply, then the DM a few seconds later). Late ones open with the
-          campaign&apos;s &quot;sorry for the wait&quot; messages. Button taps are always
-          answered right away. Past the public cap, people still get their DM.
+          campaign&apos;s &quot;sorry for the wait&quot; messages. Taps on a
+          DM button have their own short wait, 60 seconds at most. Past the
+          public cap, people still get their DM.
         </p>
       </div>
 

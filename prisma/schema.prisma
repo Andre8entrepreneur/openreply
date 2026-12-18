@@ -150,10 +150,12 @@ model InstagramAccount {
   /// matches behavior before this field existed.
   dailyDmLimit  Int?
   /// Wait a random time between these two bounds before answering a comment
-  /// (public reply and DM together). 0/0 answers right away. Button taps are
-  /// never delayed: the person is waiting in the chat.
+  /// (public reply, then the DM). 0/0 answers right away. Button taps have
+  /// their own, shorter wait below: the person is looking at the chat.
   replyDelayMinSeconds   Int  @default(0)
   replyDelayMaxSeconds   Int  @default(0)
+  tapDelayMinSeconds     Int  @default(0)
+  tapDelayMaxSeconds     Int  @default(0)
   /// Share of comments (0-100) answered much later, between these two bounds.
   lateReplyPercent       Int  @default(0)
   lateReplyMinSeconds    Int  @default(0)

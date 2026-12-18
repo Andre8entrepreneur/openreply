@@ -15,7 +15,8 @@ the DM with the link never changes, only its first line.
 random wait between two bounds. A chosen share of comments can be answered much
 later instead. Any answer that leaves more than 8 minutes after the comment,
 whatever held it back, opens with the campaign's late wordings. The DM follows
-the public reply by 8 to 35 seconds. Button taps are answered right away.
+the public reply by 8 to 35 seconds. Taps on a DM button have
+their own short wait (60 seconds at most).
 
 **Public reply cap (per account, same page).** Most public replies per clock
 hour, dealt out in ten-minute slices. Past it the comment still gets its DM and

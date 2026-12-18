@@ -10,6 +10,7 @@ import {
   LATE_AFTER_MS,
   publicToDmPauseMs,
   randomReplyDelayMs,
+  randomTapDelayMs,
 } from "../lib/queue/reply-delay";
 
 describe("variantIndex", () => {
@@ -64,6 +65,15 @@ describe("reply delay", () => {
     expect(late.length / delays.length).toBeLessThan(0.24);
     for (const ms of delays)
       expect(isLateReply(0, ms)).toBe(ms >= LATE_AFTER_MS);
+  });
+
+  it("waits a little after a tap, separately from comments", () => {
+    expect(randomTapDelayMs({ replyDelayMinSeconds: 30, replyDelayMaxSeconds: 180 })).toBe(0);
+    for (let i = 0; i < 500; i++) {
+      const ms = randomTapDelayMs({ tapDelayMinSeconds: 6, tapDelayMaxSeconds: 25 });
+      expect(ms).toBeGreaterThanOrEqual(6_000);
+      expect(ms).toBeLessThanOrEqual(25_000);
+    }
   });
 
   it("never calls an answer late when the arrival time is unknown", () => {
