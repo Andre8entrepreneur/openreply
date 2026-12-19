@@ -394,6 +394,56 @@ export async function reservePublicReplySlot(
   return count <= allowance;
 }
 
+const CATCH_UP_WINDOW_MS = 24 * 3_600_000;
+
+// The key holds when the account's next free catch-up slot starts. Reserving is
+// one atomic step, so two catch-ups started together never share a slot.
+const RESERVE_CATCH_UP_SCRIPT = `
+local now = tonumber(ARGV[1])
+local interval = tonumber(ARGV[2])
+local wanted = tonumber(ARGV[3])
+local window = tonumber(ARGV[4])
+local start = tonumber(redis.call("GET", KEYS[1]) or "0")
+if start < now then start = now end
+
+local free = math.floor((now + window - start) / interval + 0.000001)
+local count = math.max(0, math.min(wanted, free))
+if count > 0 then
+  redis.call("SET", KEYS[1], string.format("%.0f", start + count * interval), "PX", 2 * window)
+end
+return {string.format("%.0f", start), count}
+`;
+
+/**
+ * Send times (ms) for up to `wanted` missed comments, at most `dailyLimit` per
+ * 24 hours: the day is cut into that many equal slots and each comment gets a
+ * random moment in its own. Returns fewer than asked, or none, once the next 24
+ * hours are full; the rest waits for a later catch-up.
+ */
+export async function reserveCatchUpSlots(
+  instagramAccountId: string,
+  wanted: number,
+  dailyLimit: number,
+  now: number = Date.now()
+): Promise<number[]> {
+  if (wanted <= 0 || dailyLimit <= 0) return [];
+  const interval = CATCH_UP_WINDOW_MS / dailyLimit;
+  const result = await getRedis().eval(
+    RESERVE_CATCH_UP_SCRIPT,
+    1,
+    `catchup:next:${instagramAccountId}`,
+    now,
+    interval,
+    wanted,
+    CATCH_UP_WINDOW_MS
+  );
+  const [start, count] = (Array.isArray(result) ? result : [now, 0]).map(Number);
+  // 80% of the slot, so two neighbours can never land together.
+  return Array.from({ length: count }, (_, i) =>
+    Math.round(start + (i + Math.random() * 0.8) * interval)
+  );
+}
+
 // Export constants for use in tests
 export {
   RATE_LIMIT_MAX,

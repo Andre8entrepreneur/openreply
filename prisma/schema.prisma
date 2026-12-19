@@ -163,6 +163,9 @@ model InstagramAccount {
   /// Most public comment replies per clock hour, spread over the hour. Past it
   /// the comment still gets its DM, just no public reply. Null means no cap.
   publicReplyHourlyLimit Int?
+  /// Most missed comments answered per 24 hours when catching up, one at a time
+  /// and evenly spread over the day. Null sends the whole backlog at once.
+  catchUpDailyLimit      Int?
   /// Master on/off for this account's automations. While false, the webhook
   /// handler drops this account's comments, DMs and button taps before they
   /// are stored or queued, so a paused account costs no Redis commands.

@@ -48,6 +48,7 @@ export async function GET() {
       lateReplyMinSeconds: true,
       lateReplyMaxSeconds: true,
       publicReplyHourlyLimit: true,
+      catchUpDailyLimit: true,
     },
   });
 
@@ -106,6 +107,7 @@ export async function GET() {
         lateReplyMinSeconds: account.lateReplyMinSeconds,
         lateReplyMaxSeconds: account.lateReplyMaxSeconds,
         publicReplyHourlyLimit: account.publicReplyHourlyLimit,
+        catchUpDailyLimit: account.catchUpDailyLimit,
         hourlyUsed,
         dailyUsed,
         trend: trendByDay.map((day) => ({
@@ -190,6 +192,7 @@ export async function PATCH(request: NextRequest) {
     lateReplyMinSeconds?: number;
     lateReplyMaxSeconds?: number;
     publicReplyHourlyLimit?: number | null;
+    catchUpDailyLimit?: number | null;
   } = {};
   if (
     body.replyDelayMinSeconds !== undefined ||
@@ -247,6 +250,21 @@ export async function PATCH(request: NextRequest) {
         );
       }
       pacing.publicReplyHourlyLimit = limit;
+    }
+  }
+
+  if (body.catchUpDailyLimit !== undefined) {
+    if (body.catchUpDailyLimit === null || body.catchUpDailyLimit === "") {
+      pacing.catchUpDailyLimit = null;
+    } else {
+      const limit = clampInt(body.catchUpDailyLimit, 0, 1440);
+      if (limit === null) {
+        return NextResponse.json(
+          { success: false, error: "catchUpDailyLimit must be a number, or empty for no limit" },
+          { status: 400 }
+        );
+      }
+      pacing.catchUpDailyLimit = limit;
     }
   }
 

@@ -38,6 +38,7 @@ import {
   incrementDMCounter,
   reserveDMSlot,
   releaseDMSlot,
+  reserveCatchUpSlots,
   reservePublicReplySlot,
   RATE_LIMIT_MAX,
 } from "../lib/utils/rate-limiter";
@@ -192,5 +193,40 @@ describe("reservePublicReplySlot", () => {
 
   it("sends none at all with a cap of 0", async () => {
     expect(await reservePublicReplySlot("ig", 0)).toBe(false);
+  });
+});
+
+describe("reserveCatchUpSlots", () => {
+  const DAY = 86_400_000;
+  // The Lua script, in JS: one "next free slot" per account.
+  beforeEach(() => {
+    let next = 0;
+    mockEval.mockImplementation(
+      async (_s: string, _n: number, _k: string, now: number, interval: number, wanted: number, window: number) => {
+        const start = Math.max(next, now);
+        const count = Math.max(0, Math.min(wanted, Math.floor((now + window - start) / interval + 1e-6)));
+        if (count > 0) next = start + count * interval;
+        return [String(start), count];
+      }
+    );
+  });
+
+  it("spreads 100 a day over the 24 hours, never two together", async () => {
+    const t = await reserveCatchUpSlots("ig", 900, 100, 1_000_000);
+    expect(t).toHaveLength(100);
+    expect(t[99] - t[0]).toBeGreaterThan(0.95 * DAY);
+    for (let i = 1; i < t.length; i++) expect(t[i] - t[i - 1]).toBeGreaterThan(2.5 * 60_000);
+  });
+
+  it("gives nothing more until places free up, whatever the number of clicks", async () => {
+    await reserveCatchUpSlots("ig", 60, 100, 1_000_000);
+    expect(await reserveCatchUpSlots("ig", 900, 100, 1_000_000)).toHaveLength(40);
+    expect(await reserveCatchUpSlots("ig", 900, 100, 1_000_000)).toHaveLength(0);
+    expect(await reserveCatchUpSlots("ig", 900, 100, 1_000_000 + DAY / 2)).toHaveLength(50);
+  });
+
+  it("asks for nothing with a limit of 0", async () => {
+    expect(await reserveCatchUpSlots("ig", 10, 0)).toEqual([]);
+    expect(mockEval).not.toHaveBeenCalled();
   });
 });

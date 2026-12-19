@@ -25,6 +25,7 @@
  * filter on the account to widen results.
  */
 
+import { reserveCatchUpSlots } from "@/lib/utils/rate-limiter";
 import { randomReplyDelayMs, type ReplyPacing } from "@/lib/queue/reply-delay";
 import { campaignPostIds } from "@/lib/campaigns/posts";
 import { MAX_COMMENT_SEND_ATTEMPTS } from "@/lib/queue/comment-delivery";
@@ -87,6 +88,7 @@ const AUTOMATION_SELECT = {
       lateReplyPercent: true,
       lateReplyMinSeconds: true,
       lateReplyMaxSeconds: true,
+      catchUpDailyLimit: true,
     },
   },
 } as const;
@@ -97,6 +99,8 @@ export interface SweepStat {
   matched: number;
   alreadyReplied: number;
   enqueued: number;
+  /** Still unanswered, but past the account's daily catch-up limit. */
+  waiting?: number;
   errors: string[];
 }
 
@@ -152,9 +156,15 @@ export async function reconcileComments(): Promise<void> {
 export async function sweepCampaignNow({
   automationId,
   workspaceId,
+  since,
+  limit,
 }: {
   automationId: string;
   workspaceId: string;
+  /** Ignore comments older than this. */
+  since?: Date;
+  /** Answer at most this many per post. */
+  limit?: number;
 }): Promise<SweepStat | null> {
   const automation = await prisma.automation.findFirst({
     where: { id: automationId, workspaceId },
@@ -164,8 +174,11 @@ export async function sweepCampaignNow({
 
   const stat = await sweepCampaign({
     automation,
-    sinceMs: Date.now() - MANUAL_LOOKBACK_HOURS * 60 * 60 * 1000,
-    maxNew: MANUAL_MAX_PER_MEDIA,
+    sinceMs: Math.max(
+      Date.now() - MANUAL_LOOKBACK_HOURS * 60 * 60 * 1000,
+      since?.getTime() ?? 0
+    ),
+    maxNew: Math.min(MANUAL_MAX_PER_MEDIA, limit ?? MANUAL_MAX_PER_MEDIA),
     tokenCache: new Map(),
   });
   await recordSweep(automation.workspaceId, stat);
@@ -196,6 +209,7 @@ async function sweepCampaign({
       provider: "META" | "ZERNIO";
       workspaceId: string;
       zernioAccountId: string | null;
+      catchUpDailyLimit?: number | null;
     } & ReplyPacing;
   };
   sinceMs: number;
@@ -258,6 +272,9 @@ async function sweepCampaign({
   if (mediaIds.length === 0) return stat;
 
   const queue = getDMQueue();
+  const paced =
+    account.catchUpDailyLimit !== null &&
+    account.catchUpDailyLimit !== undefined;
 
   for (const mediaId of mediaIds) {
     let comments: InstagramComment[];
@@ -320,21 +337,54 @@ async function sweepCampaign({
       const dmStopped = log.status === "SENT" || log.status === "SKIPPED_PLAN_LIMIT" ||
         log.dmDeliveryUnconfirmed || log.attempts >= MAX_COMMENT_SEND_ATTEMPTS ||
         (log.status === "FAILED" && hasLegacyUnconfirmedDelivery(log.errorMessage));
-      const replyStopped = !automation.publicReplyEnabled ||
+      // A paced catch-up is for people who got nothing: someone who already has
+      // the DM does not take one of the day's few places for a public reply.
+      const replyStopped = paced || !automation.publicReplyEnabled ||
         log.publicReplySentAt || log.publicReplyDeliveryUnconfirmed ||
         log.publicReplySkipped;
       return dmStopped && replyStopped;
     }).map((log) => log.commentId));
 
     // Oldest first, so whoever commented earliest gets answered first, capped.
-    const fresh = needsAction
+    // Paced, the newest go first instead: the backlog takes days, and Instagram
+    // stops accepting a DM 7 days after the comment.
+    const pending = needsAction
       .filter((c) => !handledSet.has(c.id))
-      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
-      .slice(0, maxNew);
+      .sort(
+        (a, b) =>
+          (Date.parse(a.timestamp) - Date.parse(b.timestamp)) * (paced ? -1 : 1)
+      );
+    const jobIdOf = (commentId: string) =>
+      `catchup_${account.instagramId}_${commentId}`;
+    let candidates = pending.slice(0, maxNew);
+    let slots: number[] | null = null;
+    if (paced) {
+      // A paced comment can sit in the queue for a day with no DmLog row yet:
+      // leave those out, or a second catch-up would give them a second place.
+      const max = Math.min(maxNew, account.catchUpDailyLimit ?? 0);
+      candidates = [];
+      let queued = 0;
+      for (const c of pending) {
+        if (candidates.length >= max) break;
+        if (await queue.getJob(jobIdOf(c.id))) queued += 1;
+        else candidates.push(c);
+      }
+      slots = await reserveCatchUpSlots(
+        account.instagramId,
+        candidates.length,
+        account.catchUpDailyLimit ?? 0
+      );
+      candidates = candidates.slice(0, slots.length);
+      stat.waiting =
+        (stat.waiting ?? 0) + pending.length - queued - candidates.length;
+    }
+    const fresh = candidates;
 
-    for (const c of fresh) {
-      const delay = randomReplyDelayMs(account);
-      // No deterministic jobId here: a retained completed/failed job from an
+    for (const [index, c] of fresh.entries()) {
+      const delay = slots
+        ? Math.max(1, slots[index] - Date.now())
+        : randomReplyDelayMs(account);
+      // No deterministic jobId here (except paced, below): a retained completed/failed job from an
       // earlier sweep would otherwise be treated as a duplicate and silently
       // drop this add, so the comment would never be retried. Dedup is handled
       // above and by the worker's atomic, durable per-leg claims. Send attempts
@@ -355,7 +405,13 @@ async function sweepCampaign({
         source: "POLLING",
         // A caught-up comment is as late as its own timestamp says.
         receivedAt: Date.parse(c.timestamp) || undefined,
-      }, ...(delay > 0 ? [{ delay }] : []));
+      }, ...(slots
+        ? // The id only has to be unique while the job waits, so it is freed as
+          // soon as the job ends and a later catch-up can pick the comment up.
+          [{ delay, jobId: jobIdOf(c.id), removeOnComplete: true, removeOnFail: true }]
+        : delay > 0
+          ? [{ delay }]
+          : []));
       stat.enqueued += 1;
     }
   }

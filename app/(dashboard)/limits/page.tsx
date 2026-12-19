@@ -34,6 +34,7 @@ interface AccountLimits {
   lateReplyMinSeconds: number;
   lateReplyMaxSeconds: number;
   publicReplyHourlyLimit: number | null;
+  catchUpDailyLimit: number | null;
   hourlyUsed: number;
   dailyUsed: number;
   trend: { date: string; count: number }[];
@@ -50,6 +51,7 @@ interface LimitsUpdate {
   lateReplyMinSeconds: number;
   lateReplyMaxSeconds: number;
   publicReplyHourlyLimit: number | null;
+  catchUpDailyLimit: number | null;
 }
 
 interface LimitsResponse {
@@ -152,6 +154,9 @@ function AccountLimitCard({
       ? String(account.publicReplyHourlyLimit)
       : ""
   );
+  const [catchUp, setCatchUp] = useState(
+    account.catchUpDailyLimit !== null ? String(account.catchUpDailyLimit) : ""
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -167,7 +172,8 @@ function AccountLimitCard({
     Math.round(Number(lateMin) * 60) !== account.lateReplyMinSeconds ||
     Math.round(Number(lateMax) * 60) !== account.lateReplyMaxSeconds ||
     (publicLimit.trim() === "" ? null : Number(publicLimit)) !==
-      account.publicReplyHourlyLimit;
+      account.publicReplyHourlyLimit ||
+    (catchUp.trim() === "" ? null : Number(catchUp)) !== account.catchUpDailyLimit;
 
   async function handleSave() {
     setSaving(true);
@@ -186,6 +192,8 @@ function AccountLimitCard({
       publicLimit.trim() === ""
         ? null
         : Math.max(0, Math.round(Number(publicLimit) || 0));
+    const catchUpNum =
+      catchUp.trim() === "" ? null : Math.max(0, Math.round(Number(catchUp) || 0));
     const result = await onSave(account.id, {
       hourlyDmLimit: hourlyNum,
       dailyDmLimit: dailyNum,
@@ -197,6 +205,7 @@ function AccountLimitCard({
       lateReplyMinSeconds: lateMinNum,
       lateReplyMaxSeconds: lateMaxNum,
       publicReplyHourlyLimit: publicNum,
+      catchUpDailyLimit: catchUpNum,
     });
     setSaving(false);
     if (result) {
@@ -212,6 +221,7 @@ function AccountLimitCard({
       setLateMin(String(lateMinNum / 60));
       setLateMax(String(lateMaxNum / 60));
       setPublicLimit(publicNum !== null ? String(publicNum) : "");
+      setCatchUp(catchUpNum !== null ? String(catchUpNum) : "");
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     }
@@ -274,6 +284,7 @@ function AccountLimitCard({
             ["Late: at most (minutes)", lateMax, setLateMax, "0"],
             ["After a button tap: at least (seconds)", tapMin, setTapMin, "0"],
             ["After a button tap: at most (seconds)", tapMax, setTapMax, "0"],
+            ["Missed comments caught up per 24 h", catchUp, setCatchUp, "All at once"],
           ] as const
         ).map(([label, value, setValue, placeholder]) => (
           <label key={label} className="flex flex-col gap-1.5 text-sm">
@@ -294,7 +305,9 @@ function AccountLimitCard({
           reply, then the DM a few seconds later). Late ones open with the
           campaign&apos;s &quot;sorry for the wait&quot; messages. Taps on a
           DM button have their own short wait, 60 seconds at most. Past the
-          public cap, people still get their DM.
+          public cap, people still get their DM. Missed comments caught up with
+          &quot;Process existing comments&quot; are spread evenly over the day,
+          newest first; the rest waits for the next catch-up.
         </p>
       </div>
 

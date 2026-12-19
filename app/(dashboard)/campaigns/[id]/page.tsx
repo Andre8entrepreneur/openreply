@@ -157,6 +157,7 @@ export default function CampaignDetailPage() {
         matched: number;
         alreadyReplied: number;
         enqueued: number;
+        waiting?: number;
         errors: string[];
       };
       setSweepNote(
@@ -164,7 +165,11 @@ export default function CampaignDetailPage() {
           enqueued: stat.enqueued,
           alreadyReplied: stat.alreadyReplied,
           matched: stat.matched,
-        }) + (stat.errors.length > 0 ? ` · ${stat.errors.join("; ")}` : "")
+        }) +
+          (stat.waiting
+            ? ` · ${t("{count} left for the next days", { count: stat.waiting })}`
+            : "") +
+          (stat.errors.length > 0 ? ` · ${stat.errors.join("; ")}` : "")
       );
     } catch {
       setSweepNote(t("Could not process comments."));

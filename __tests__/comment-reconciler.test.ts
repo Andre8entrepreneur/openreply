@@ -7,7 +7,9 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockPrisma, queueAdd, readComments } = vi.hoisted(() => ({
+const { mockPrisma, queueAdd, queueGetJob, readComments, reserveSlots } = vi.hoisted(() => ({
+  queueGetJob: vi.fn(),
+  reserveSlots: vi.fn(),
   mockPrisma: {
     $queryRaw: vi.fn(),
     automation: { findMany: vi.fn(), findFirst: vi.fn() },
@@ -18,8 +20,9 @@ const { mockPrisma, queueAdd, readComments } = vi.hoisted(() => ({
   readComments: vi.fn(),
 }));
 vi.mock("@/lib/queue/client", () => ({
-  getDMQueue: () => ({ add: queueAdd }),
+  getDMQueue: () => ({ add: queueAdd, getJob: queueGetJob }),
 }));
+vi.mock("@/lib/utils/rate-limiter", () => ({ reserveCatchUpSlots: reserveSlots }));
 vi.mock("@/lib/instagram/provider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/instagram/provider")>()),
   createInstagramContext: async () => ({
@@ -243,5 +246,76 @@ describe("manual catch-up (sweepCampaignNow)", () => {
     expect(jobs.find((j) => j.mediaId === POST).originalMediaId).toBeUndefined();
     expect(jobs.find((j) => j.mediaId === REEL2).originalMediaId).toBeUndefined();
     expect(jobs.find((j) => j.mediaId === AD).originalMediaId).toBe(REEL2);
+  });
+
+  describe("paced (catchUpDailyLimit)", () => {
+    const paced = {
+      ...campaign,
+      instagramAccount: { ...campaign.instagramAccount, catchUpDailyLimit: 100 },
+    };
+    const comments = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `c${i}`,
+        text: "Aide",
+        from: { id: `reader${i}` },
+        timestamp: new Date(Date.now() - i * 60_000).toISOString(), // c0 = newest
+      }));
+
+    beforeEach(() => {
+      queueGetJob.mockReset().mockResolvedValue(undefined);
+      reserveSlots
+        .mockReset()
+        .mockImplementation(async (_id: string, wanted: number, limit: number) =>
+          Array.from({ length: Math.min(wanted, limit) }, (_, i) => Date.now() + (i + 1) * 864_000)
+        );
+      mockPrisma.automation.findFirst.mockResolvedValue(paced);
+    });
+    const sweep = (options = {}) =>
+      sweepCampaignNow({ automationId: "campaign", workspaceId: "workspace", ...options });
+
+    it("never queues more than the day's places, newest first, each at its own time", async () => {
+      readComments.mockResolvedValue(comments(900));
+      const stat = await sweep();
+      expect(stat).toMatchObject({ enqueued: 100, waiting: 800 });
+      expect(queueAdd.mock.calls.map((c) => c[1].commentId)).toEqual(
+        Array.from({ length: 100 }, (_, i) => `c${i}`)
+      );
+      const delays = queueAdd.mock.calls.map((c) => c[2].delay as number);
+      for (let i = 1; i < delays.length; i++)
+        expect(delays[i] - delays[i - 1]).toBeGreaterThan(600_000);
+    });
+
+    it("does not give a second place to a comment already waiting in the queue", async () => {
+      readComments.mockResolvedValue(comments(3));
+      queueGetJob.mockImplementation(async (id: string) =>
+        id === "catchup_owner_c0" ? { id } : undefined
+      );
+      const stat = await sweep();
+      expect(queueAdd.mock.calls.map((c) => c[1].commentId)).toEqual(["c1", "c2"]);
+      expect(stat).toMatchObject({ enqueued: 2, waiting: 0 });
+    });
+
+    it("skips people who already have the DM but no public reply", async () => {
+      readComments.mockResolvedValue(comments(2));
+      mockPrisma.dmLog.findMany.mockResolvedValue([
+        { commentId: "c0", status: "SENT", attempts: 1, publicReplySentAt: null },
+      ]);
+      await sweep();
+      expect(queueAdd.mock.calls.map((c) => c[1].commentId)).toEqual(["c1"]);
+    });
+
+    it("queues nothing when the next 24 hours are full", async () => {
+      readComments.mockResolvedValue(comments(5));
+      reserveSlots.mockResolvedValue([]);
+      expect(await sweep()).toMatchObject({ enqueued: 0, waiting: 5 });
+      expect(queueAdd).not.toHaveBeenCalled();
+    });
+
+    it("honours since and limit", async () => {
+      readComments.mockResolvedValue(comments(10));
+      const since = new Date(Date.now() - 3_600_000);
+      expect(await sweep({ since, limit: 4 })).toMatchObject({ enqueued: 4, waiting: 6 });
+      expect(readComments.mock.calls[0][0].sinceMs).toBe(since.getTime());
+    });
   });
 });

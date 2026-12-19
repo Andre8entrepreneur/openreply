@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { sweepCampaignNow } from "@/lib/polling/comment-reconciler";
 import {
   canManageWorkspace,
   getCurrentWorkspaceContext,
 } from "@/lib/workspace-access";
+
+const sweepOptionsSchema = z.object({
+  since: z.iso.datetime({ offset: true }).optional(),
+  limit: z.number().int().min(1).optional(),
+});
 
 // Reading a busy post's comments can take a while (Graph API pagination).
 export const maxDuration = 60;
@@ -69,9 +75,22 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Both optional: an empty body keeps the whole 7-day window.
+  const options = sweepOptionsSchema.safeParse(
+    await request.json().catch(() => ({}))
+  );
+  if (!options.success) {
+    return NextResponse.json(
+      { success: false, error: "Invalid input" },
+      { status: 400 }
+    );
+  }
+
   const stat = await sweepCampaignNow({
     automationId,
     workspaceId: context.workspaceId,
+    since: options.data.since ? new Date(options.data.since) : undefined,
+    limit: options.data.limit,
   });
   if (!stat) {
     return NextResponse.json(
